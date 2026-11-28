@@ -94,7 +94,7 @@ def test_database_connection(engine):
 engine = None
 connection_successful = False
 
-if DATABASE_URL and not DATABASE_URL.startswith("sqlite://"):
+if DATABASE_URL:
     engine = create_database_engine(DATABASE_URL)
     
     if test_database_connection(engine):

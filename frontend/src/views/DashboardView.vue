@@ -68,7 +68,7 @@
       </div>
 
       <div class="main-content">
-        <router-view />
+        <router-view :key="$route.fullPath" />
       </div>
     </main>
   </div>

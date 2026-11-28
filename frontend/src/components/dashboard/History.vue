@@ -5,7 +5,33 @@
       <p>查看所有已完成的巡逻分析任务</p>
     </div>
 
+    <section class="history-content">
+      <section v-if="!runError && !runLoading" aria-label="到期复查清单">
+        <h3>到期复查清单</h3>
+        <p v-if="!dueReviews.length">暂无已到期的回填预约。</p>
+        <ul v-else>
+          <li v-for="r in dueReviews" :key="r.run + ':' + r.point">
+            <router-link :to="{name:'map-analysis',query:{run:r.run,point:r.point}}">
+              {{ r.name || '检查点' }}（{{ r.point }}号格）</router-link>
+            · {{ r.task }} · {{ r.reviewDate }}
+          </li>
+        </ul>
+      </section>
+      <h3>双任务巡查</h3>
+      <p v-if="runError">{{ runError }} <button class="btn" @click="loadRuns">重试</button></p>
+      <p v-else-if="runLoading">加载中…</p>
+      <p v-else-if="!savedRuns.length">暂无已保存的双任务巡查。</p>
+      <article v-for="r in savedRuns" :key="r.id" class="history-item">
+        <div class="history-info"><h3>{{ r.name }}</h3><p>{{ formatTime(r.created) }}</p>
+          <div class="history-actions">
+            <router-link class="btn" :to="{name:'map-analysis',query:{run:r.id}}">打开记录</router-link>
+            <router-link class="btn" :to="{name:'map-analysis',query:{copy:r.id}}">复制并调整</router-link>
+          </div>
+        </div>
+      </article>
+    </section>
     <div class="history-content">
+      <h3>原版分析记录</h3>
       <div v-if="loading" class="loading-state">
         <p>加载中...</p>
       </div>
@@ -97,9 +123,28 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useUserStore } from '../../stores/userStore'
 import axios from 'axios'
+import { runs, requestError } from './inspectionHistory'
+import { useInspectionDay } from './inspectionResults'
+
+const today = useInspectionDay()
+const scheduled = ref<{run:string; task:string; point:number; name:string; reviewDate:string}[]>([])
+const dueReviews = computed(() => scheduled.value.filter(r => r.reviewDate <= today.value))
+const savedRuns = ref<{id:string; name:string; created:string}[]>([])
+const runError = ref(''), runLoading = ref(true)
+async function loadRuns() {
+  runLoading.value = true
+  runError.value = ''
+  try {
+    const [list, reviews] = await Promise.all([runs.get(''), runs.get('scheduled')])
+    savedRuns.value = list.data
+    scheduled.value = reviews.data
+  }
+  catch (err) { runError.value = requestError(err) }
+  finally { runLoading.value = false }
+}
 
 interface HistoryTask {
   id: number
@@ -148,6 +193,7 @@ const deleting = ref<number | null>(null)
 const overlayOpacity = ref(50)
 
 onMounted(() => {
+  loadRuns()
   loadHistories()
 })
 

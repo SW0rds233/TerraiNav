@@ -32,8 +32,14 @@ const routes = [
       {
         path: 'map-analysis',
         name: 'map-analysis',
+        component: () => import('../components/dashboard/InspectionWorkspace.vue'),
+        meta: { title: '地图分析 · 双任务巡查' }
+      },
+      {
+        path: 'terrain-analysis',
+        name: 'terrain-analysis',
         component: () => import('../components/dashboard/MapAnalysis.vue'),
-        meta: { title: '地图分析' }
+        meta: { title: '原版地形分析与模型配置' }
       },
       {
         path: 'history',

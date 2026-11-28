@@ -18,6 +18,7 @@ import time
 import signal
 import platform
 import socket
+import shutil
 import threading
 
 # ========== 配置 ==========
@@ -131,9 +132,12 @@ def start_frontend():
 
     env = os.environ.copy()
     npm_cmd = "npm.cmd" if platform.system() == "Windows" else "npm"
+    command = [npm_cmd, "run", "dev"]
+    if not shutil.which(npm_cmd):
+        command = ["node", os.path.join("node_modules", "vite", "bin", "vite.js")]
 
     frontend_proc = subprocess.Popen(
-        [npm_cmd, "run", "dev"],
+        command,
         cwd=FRONTEND_DIR,
         env=env,
         stdout=subprocess.PIPE,

@@ -24,11 +24,11 @@
         <span class="status-label">区域</span>
         <span class="status-value">{{ regionSize }}</span>
       </div>
-      <div class="status-item">
+      <div class="status-item" v-if="gridRows && gridCols">
         <span class="status-label">网格</span>
         <span class="status-value">{{ gridRows }}×{{ gridCols }}</span>
       </div>
-      <div class="status-item" v-if="startBlock">
+      <div class="status-item" v-if="startBlock && gridRows && gridCols">
         <span class="status-label">起点</span>
         <span class="status-value">{{ startLabel }}</span>
       </div>

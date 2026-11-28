@@ -7,7 +7,8 @@
 - datetime.utcnow → datetime.now(timezone.utc)，修复 Python 3.12+ 弃用警告
 """
 
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Text
+from sqlalchemy import Column, Integer, String, Date, DateTime, ForeignKey, Text, LargeBinary
+from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
@@ -17,6 +18,38 @@ def _utcnow():
     return datetime.now(timezone.utc)
 
 Base = declarative_base()
+
+
+class LoginSession(Base):
+    __tablename__ = "login_sessions"
+    digest = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    expires = Column(DateTime, nullable=False)
+
+
+class InspectionRun(Base):
+    __tablename__ = "inspection_runs"
+    id = Column(String(36), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+    payload = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=False)
+
+
+class InspectionResult(Base):
+    __tablename__ = "inspection_results"
+    run_id = Column(String(36), ForeignKey("inspection_runs.id"), primary_key=True)
+    point_id = Column(Integer, primary_key=True)
+    point_name = Column(String(60), nullable=False)
+    status = Column(String(20), nullable=False)
+    note = Column(Text, nullable=False)
+    review_date = Column(Date, index=True)
+    revision = Column(Integer, nullable=False)
+
+    def as_dict(self):
+        return dict(point=self.point_id, status=self.status, note=self.note,
+                    reviewDate=self.review_date.isoformat() if self.review_date else "",
+                    revision=self.revision)
 
 
 class User(Base):

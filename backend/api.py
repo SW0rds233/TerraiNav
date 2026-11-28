@@ -39,6 +39,8 @@ _SSL_CTX.verify_mode = ssl.CERT_NONE
 from agent import TerrainAnalyzer
 from assess import TerrainAssessor
 from path import PathPlanner
+from inspection import snapshot
+from inspection_history import history as inspection_history, issue_session
 
 # 导入数据库模块
 from database import init_db, UserManager, HistoryManager
@@ -48,6 +50,7 @@ logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
 app = Flask(__name__, static_folder="static", static_url_path="/static")
+app.register_blueprint(inspection_history)
 
 app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", secrets.token_hex(32))
 
@@ -858,8 +861,7 @@ def login():
         user = UserManager.authenticate_user(username, password)
 
         if user:
-            # 生成token（简单实现，实际项目应使用JWT）
-            token = secrets.token_hex(32)
+            token = issue_session(user.id)
             
             return jsonify({
                 "success": True,
@@ -1240,6 +1242,36 @@ def _stitch_map_tiles(north, south, east, west, zoom, tile_source):
             except Exception as e:
                 logging.warning(f"瓦片下载失败 ({x_min + c},{y_top + r}): {e}")
     return canvas, x_start, y_start
+
+
+def _inspection_tile(zoom, x, y):
+    url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{y}/{x}"
+    req = urllib.request.Request(url, headers={"User-Agent": "TerraiNav/1.0"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        if resp.headers.get("blank-tile", "").lower() == "true":
+            raise OSError("服务报告该瓦片无影像")
+        return resp.read()
+
+
+@app.post("/api/inspection_snapshot")
+def inspection_snapshot():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        return jsonify(error="需要地图边界及网格尺寸"), 400
+    classify = None
+    if data.get("classify"):
+        token = request.headers.get("X-Session-Token")
+        with _analyzers_lock:
+            analyzer = _analyzers.get(token)
+        if not analyzer:
+            return jsonify(error="请先在模型配置中测试连接，再启用地表识别"), 400
+        classify = analyzer.classify_land_cover
+    try:
+        result = snapshot(data, int(data["zoom"]), int(data["rows"]), int(data["cols"]),
+                          _inspection_tile, _fetch_elevations, classify)
+    except (ValueError, KeyError, TypeError, OverflowError) as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(result)
 
 
 @app.route("/api/analyze_map_region", methods=["POST"])
