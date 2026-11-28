@@ -59,6 +59,23 @@
           <label v-if="p.review" class="budget">复查时限（分钟）
             <input type="number" v-model.number="budget" min="1" :disabled="locked" />
           </label>
+          <template v-if="p.review && comparisons">
+            <table class="comparison">
+              <caption>同一时限下的复查方案</caption>
+              <thead><tr><th>访问策略</th><th>计划覆盖</th><th>往返里程</th><th>预计用时</th></tr></thead>
+              <tbody><tr v-for="entry in comparisons" :key="entry.order">
+                <th scope="row">{{ entry.label }}</th>
+                <td>{{ entry.result.visited.length }}/{{ reviewPoints.length }}</td>
+                <td>{{ (entry.result.distance / 1000).toFixed(3) }} km</td>
+                <td>{{ entry.result.minutes.toFixed(1) }} 分钟</td>
+              </tr></tbody>
+            </table>
+            <label>复查路线策略
+              <select v-model="reviewOrder" :disabled="locked">
+                <option v-for="entry in comparisons" :key="entry.order" :value="entry.order">{{ entry.label }}</option>
+              </select>
+            </label>
+          </template>
           <template v-if="p.result">
             <dl class="metrics">
               <div><dt>预计用时</dt><dd>{{ p.result.minutes.toFixed(1) }} 分钟</dd></div>
@@ -88,7 +105,7 @@ import { useInspectionDay, type PointResult } from './inspectionResults'
 import L from 'leaflet'
 import axios from 'axios'
 import MapSelector from './MapSelector.vue'
-import { plan, type Cell } from './inspectionPlan'
+import { plan, type Cell, type ReviewOrder } from './inspectionPlan'
 
 interface Bounds { north: number; south: number; east: number; west: number }
 interface Snapshot { bounds: Bounds; rows: number; cols: number; cells: Cell[]; image: string }
@@ -97,6 +114,7 @@ interface SavedRun {
   version: 1; name: string; snapshot: Snapshot; start: number; points: number[]
   due: number[]; speed: number; budget: number; classified: boolean
   pointInfo?: Record<number, PointInfo>
+  reviewOrder?: ReviewOrder
 }
 const route = useRoute(), router = useRouter()
 const runId = String(route.query.run || route.query.copy || '')
@@ -111,6 +129,7 @@ const data = shallowRef<Snapshot | null>(null)
 const tool = ref<'start' | 'point' | 'due'>('start')
 const start = shallowRef<Cell | null>(null)
 const ids = ref<number[]>([]), due = ref<number[]>([])
+const reviewOrder = ref<ReviewOrder>('entered')
 const results = ref<Record<number, PointResult>>({})
 const savingResult = ref(false), resultError = ref('')
 const today = useInspectionDay()
@@ -145,6 +164,18 @@ const available = computed(() => data.value?.cells.filter(c => !c.missing) ?? []
 const validSpeed = computed(() => Number.isFinite(speed.value) && speed.value > 0)
 const validParams = computed(() => validSpeed.value &&
   Number.isFinite(budget.value) && budget.value > 0)
+const reviewChoices = [
+  { order: 'entered', label: '按录入顺序' },
+  { order: 'nearest', label: '就近巡查' },
+] as const
+const comparisons = computed(() => {
+  const origin = start.value, snap = data.value
+  if (!origin || !snap || !validParams.value) return null
+  const stops = reviewPoints.value.map(id => snap.cells[id - 1]!)
+  return reviewChoices.map(choice => ({
+    ...choice, result: plan(origin, stops, speed.value, budget.value, choice.order),
+  }))
+})
 const plans = computed(() => {
   if (!start.value || !data.value) return []
   const cells = data.value.cells
@@ -152,8 +183,8 @@ const plans = computed(() => {
   return [
     { name: '例行巡查', description: '按录入顺序访问全部检查点', color: '#075e99', review: false,
       result: validSpeed.value ? plan(start.value, ordered, speed.value) : null },
-    { name: '到期复查', description: '按相同顺序，在时限内复查到期点', color: '#a74800', review: true,
-      result: validParams.value ? plan(start.value, ordered.filter(c => reviewPoints.value.includes(c.id)), speed.value, budget.value) : null },
+    { name: '到期复查', description: '按所选策略，在时限内复查到期点', color: '#a74800', review: true,
+      result: comparisons.value?.find(entry => entry.order === reviewOrder.value)?.result ?? null },
   ]
 })
 let overlay: L.LayerGroup | undefined
@@ -183,6 +214,7 @@ onMounted(async () => {
     }
     speed.value = r.speed
     budget.value = r.budget
+    reviewOrder.value = r.reviewOrder ?? 'entered'
     classify.value = r.classified
     capturedClassification.value = r.classified
     taskName.value = locked ? r.name : r.name.slice(0, 195) + '（副本）'
@@ -202,7 +234,8 @@ async function save() {
   error.value = ''
   const record: SavedRun = { version: 1, name: taskName.value, snapshot: data.value,
     start: start.value.id, points: ids.value, due: due.value, speed: speed.value,
-    budget: budget.value, classified: capturedClassification.value, pointInfo: pointInfo.value }
+    budget: budget.value, reviewOrder: reviewOrder.value,
+    classified: capturedClassification.value, pointInfo: pointInfo.value }
   try {
     await runs.post('', { id: saveId, name: taskName.value, record })
     await router.replace({ name: 'map-analysis', query: { run: saveId } })
@@ -311,6 +344,9 @@ button { cursor: pointer; }
 .metrics dt { color: #476271; font-size: .85rem; }
 .metrics dd { font-weight: 650; margin: .2rem 0; }
 .budget { display: inline-flex; align-items: center; gap: .5rem; margin-top: .4rem; }
+.comparison { width: 100%; margin: .75rem 0; border-collapse: collapse; font-size: .9rem; }
+.comparison caption { text-align: left; font-weight: 600; margin-bottom: .3rem; }
+.comparison th, .comparison td { padding: .3rem; text-align: left; border-bottom: 1px solid #d6dfe4; }
 .plans article { background: white; padding: 1rem; border-left: 4px solid; flex: 1; min-width: 14rem; }
 p { margin: .35rem 0; }
 [role=alert] { color: #943a15; }

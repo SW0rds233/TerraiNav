@@ -19,15 +19,30 @@ export function metres(a: Position, b: Position) {
   return 6371008.8 * 2 * Math.asin(Math.sqrt(Math.min(1, h)))
 }
 
-// Follow the operator's point order. Reserve the return leg and one minute
-// per planned inspection before accepting a stop inside a time budget.
-export function plan(start: Cell, requested: Cell[], speedKmh: number, minutes = Infinity) {
+export type ReviewOrder = 'entered' | 'nearest'
+
+// Both orders reserve the return leg and one minute per accepted inspection.
+export function plan(start: Cell, requested: Cell[], speedKmh: number, minutes = Infinity,
+                     order: ReviewOrder = 'entered') {
   const visited: Cell[] = []
   const deferred: Cell[] = []
   let last = start
   let outward = 0
   const metresPerMinute = speedKmh * 1000 / 60
-  for (const cell of requested) {
+  const remaining = [...requested]
+  while (remaining.length) {
+    let index = 0
+    if (order === 'nearest') {
+      let shortest = Infinity
+      for (const [i, candidate] of remaining.entries()) {
+        const distance = metres(last.center, candidate.center)
+        if (distance < shortest) {
+          shortest = distance
+          index = i
+        }
+      }
+    }
+    const cell = remaining.splice(index, 1)[0]!
     const leg = metres(last.center, cell.center)
     const total = outward + leg + metres(cell.center, start.center)
     if (total / metresPerMinute + visited.length + 1 > minutes) {

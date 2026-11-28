@@ -39,6 +39,8 @@ def account(db):
 def validate(record):
     if record["version"] != 1:
         raise ValueError("无法读取此任务版本")
+    if record.get("reviewOrder", "entered") not in ("entered", "nearest"):
+        raise ValueError("未知复查策略")
     snap = record["snapshot"]
     rows, cols = snap["rows"], snap["cols"]
     cells = snap["cells"]
