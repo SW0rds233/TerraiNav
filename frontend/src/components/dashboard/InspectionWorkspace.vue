@@ -1,5 +1,5 @@
 <template>
-  <section class="workspace">
+  <section class="workspace" @keydown.esc="handleEscape">
     <form v-if="!locked" class="toolbar" @submit.prevent="capture">
       <label>行 <input type="number" v-model.number="rows" min="1" max="24" required></label>
       <label>列 <input type="number" v-model.number="cols" min="1" max="24" required></label>
@@ -13,25 +13,49 @@
       <router-link to="/dashboard/history">返回历史记录</router-link>
     </div>
     <p v-if="error" role="alert">{{ error }}</p>
-    <div class="map">
-      <MapSelector ref="selector" :grid-rows="0" :grid-cols="0" :editable="false"
-        @update:bounds="bounds = $event" />
-      <aside v-if="activePoint && activeInfo" class="point-sheet" aria-label="检查点详情" @keydown.esc="activePoint = null">
-        <header><h3>检查点 · {{ activePoint }} 号格</h3>
-          <button type="button" aria-label="关闭检查点详情" @click="activePoint = null">×</button>
+    <div v-if="!locked" class="map-tools" role="group" aria-label="地图操作">
+      <button v-for="mode in mapTools" :key="mode.value" type="button"
+        :aria-pressed="tool === mode.value" :disabled="!data || busy"
+        @click="chooseTool(mode.value)">{{ mode.label }}</button>
+      <span class="mode-hint" role="status">{{ data ? toolHint : '固定当前视野后可操作网格。' }}</span>
+    </div>
+    <div class="map-workbench">
+      <div class="map">
+        <MapSelector ref="selector" :grid-rows="0" :grid-cols="0" :editable="false"
+          @update:bounds="bounds = $event" />
+      </div>
+      <aside class="point-sheet" :aria-label="activeInfo ? '检查点详情' : '检查点列表'">
+        <header v-if="activePoint && activeInfo">
+          <h3 ref="detailHeading" tabindex="-1">检查点 · {{ activePoint }} 号格</h3>
+          <button type="button" class="close-detail" aria-label="关闭检查点详情"
+            @click="closeDetails">收起</button>
         </header>
-        <template v-if="locked">
+        <template v-if="activeInfo && locked">
           <strong>{{ activeInfo.name || '未命名检查点' }}</strong>
           <h4>检查事项</h4><p class="notes">{{ activeInfo.items || '尚未填写' }}</p>
-          <PointResultForm :key="activePoint" :point="activePoint" :saved="results[activePoint]"
-            :saving="savingResult" :error="resultError" @submit="saveResult" />
         </template>
-        <template v-else>
+        <KeepAlive v-if="locked">
+          <PointResultForm v-if="activePoint && activeInfo" :key="activePoint" :point="activePoint" :saved="results[activePoint]"
+            :saving="savingResult" :error="resultError" @submit="saveResult" />
+        </KeepAlive>
+        <template v-if="activePoint && activeInfo && !locked">
           <label>检查点名称<input v-model="activeInfo.name" maxlength="60" placeholder="例如：东门照明" /></label>
           <label>检查事项<textarea v-model="activeInfo.items" rows="3" maxlength="2000"
             placeholder="可逐行填写检查内容"></textarea></label>
           <button type="button" class="remove" @click="removePoint(activePoint)">从本次任务移除</button>
           <small>保存任务后可回填巡查结果。</small>
+        </template>
+        <template v-if="!activeInfo">
+          <header><h3>检查点列表</h3><span>{{ ids.length }} 个</span></header>
+          <p v-if="!ids.length" class="empty-points">添加检查点后，可在这里查看名称与事项。</p>
+          <ul v-else ref="pointList" class="point-list">
+            <li v-for="id in ids" :key="id">
+              <button type="button" :data-point="id" :disabled="busy || savingResult"
+                :aria-label="'查看' + pointLabel(id)" @click="openDetails(id)">
+                <span>{{ pointLabel(id) }}</span><small v-if="reviewPoints.includes(id)">到期</small>
+              </button>
+            </li>
+          </ul>
         </template>
       </aside>
     </div>
@@ -40,15 +64,9 @@
         高程有效 {{ data.cells.filter(c => c.elevation_m !== null).length }}/{{ data.cells.length }}。
         灰色格表示缺失，可点击查看原因。重新固定视野将重置点位。</p>
       <div class="toolbar">
-        <label>点击格子
-          <select v-model="tool" :disabled="locked">
-            <option value="start">设置共同起点</option><option value="point">添加或查看检查点</option>
-            <option value="due">标记或取消到期复查</option>
-          </select>
-        </label>
         <label>巡查速度（km/h）<input type="number" v-model.number="speed" min="0.1" step="0.1" :disabled="locked"></label>
       </div>
-      <p>{{ feedback || '先点击一个可用格设置起点，再按巡查顺序选择检查点。' }}</p>
+      <p v-if="feedback" role="status">{{ feedback }}</p>
       <p>共同起点 {{ start?.id ?? '待选择' }} · 检查点顺序 {{ ids.map(pointLabel).join(' → ') || '待选择' }}</p>
       <p class="due-points">本任务复查清单 · {{ reviewPoints.map(pointLabel).join('、') || '暂无到期点' }}</p>
       <p v-if="!validParams" role="alert">请输入大于零的速度和复查时限。</p>
@@ -97,7 +115,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, shallowRef, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { runs, requestError } from './inspectionHistory'
 import PointResultForm from './PointResultForm.vue'
@@ -126,7 +144,19 @@ const bounds = ref<(Bounds & { zoom: number }) | null>(null)
 const rows = ref(4), cols = ref(4), speed = ref(4), budget = ref(20)
 const classify = ref(false), busy = ref(false), error = ref(''), feedback = ref('')
 const data = shallowRef<Snapshot | null>(null)
-const tool = ref<'start' | 'point' | 'due'>('start')
+const mapTools = [
+  { value: 'start', label: '设置起点', hint: '点击可用格设置共同起点。' },
+  { value: 'point', label: '添加或查看检查点', hint: '点击空格添加检查点，点击已有点查看详情。' },
+  { value: 'due', label: '标记到期', hint: '点格子标记到期，再点取消；新格子会加入检查点。' },
+] as const
+type MapTool = typeof mapTools[number]['value']
+const tool = ref<MapTool>('start')
+const toolHint = computed(() => mapTools.find(mode => mode.value === tool.value)?.hint)
+function chooseTool(mode: MapTool) {
+  tool.value = mode
+  activePoint.value = null
+  feedback.value = ''
+}
 const start = shallowRef<Cell | null>(null)
 const ids = ref<number[]>([]), due = ref<number[]>([])
 const reviewOrder = ref<ReviewOrder>('entered')
@@ -150,6 +180,24 @@ async function saveResult(value: PointResult) {
 const pointInfo = ref<Record<number, PointInfo>>({})
 const activePoint = ref<number | null>(null)
 const activeInfo = computed(() => activePoint.value === null ? undefined : pointInfo.value[activePoint.value])
+const detailHeading = ref<HTMLElement | null>(null)
+const pointList = ref<HTMLUListElement | null>(null)
+function openDetails(id: number) {
+  activePoint.value = id
+  resultError.value = ''
+  nextTick(() => detailHeading.value?.focus({ preventScroll: true }))
+}
+function closeDetails() {
+  const id = activePoint.value
+  activePoint.value = null
+  nextTick(() => pointList.value?.querySelector<HTMLButtonElement>(`[data-point="${id}"]`)?.focus({ preventScroll: true }))
+}
+function handleEscape(event: KeyboardEvent) {
+  if (activePoint.value && !event.isComposing) {
+    event.preventDefault()
+    closeDetails()
+  }
+}
 function pointLabel(id: number) {
   const name = pointInfo.value[id]?.name.trim()
   return name ? name + '（' + id + '号格）' : id + '号格'
@@ -274,21 +322,23 @@ async function capture() {
 function select(cell: Cell) {
   if (busy.value || savingResult.value) return
   resultError.value = ''
-  activePoint.value = ids.value.includes(cell.id) ? cell.id : null
   feedback.value = '格 ' + cell.id + ' · ' + (cell.cover ?? '无地表分类') + ' · ' +
     (cell.elevation_m === null ? '高程缺失' : cell.elevation_m + ' m')
   if (cell.missing) { feedback.value += ' · ' + cell.missing; return }
-  if (locked) return
-  if (tool.value === 'start') {
+  if (locked) {
+    if (ids.value.includes(cell.id)) openDetails(cell.id)
+  } else if (tool.value === 'start') {
     start.value = cell
     tool.value = 'point'
+    feedback.value = cell.id + ' 号格已设为共同起点。'
   } else {
     if (!ids.value.includes(cell.id)) ids.value.push(cell.id)
     pointInfo.value[cell.id] ??= { name: '', items: '' }
-    activePoint.value = cell.id
     if (tool.value === 'due') {
       due.value = due.value.includes(cell.id) ? due.value.filter(id => id !== cell.id) : [...due.value, cell.id]
-    }
+      activePoint.value = null
+      feedback.value = pointLabel(cell.id) + (due.value.includes(cell.id) ? '已标记到期。' : '已取消到期标记。')
+    } else openDetails(cell.id)
   }
 }
 
@@ -330,10 +380,36 @@ onBeforeUnmount(() => { controller?.abort(); overlay?.remove(); imagery?.remove(
 input[type=number] { width: 4.5rem; }
 input, select, button { padding: .4rem; }
 button { cursor: pointer; }
-.map { height: clamp(400px, 55vh, 640px); overflow: hidden; border-radius: .6rem; }
-.map { position: relative; }
-.point-sheet { position: absolute; z-index: 1001; top: .75rem; right: .75rem; width: min(17rem, 75%); max-height: 90%; overflow: auto; background: white; padding: .85rem; border-radius: .6rem; box-shadow: 0 2px 12px #15304440; }
-.point-sheet header { display: flex; justify-content: space-between; align-items: center; }
+.map-tools { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.map-tools button, .close-detail {
+  color: #23465b; background: white; border: 1px solid #aebfc9; border-radius: .4rem;
+  padding: .45rem .8rem; font: inherit;
+}
+.map-tools button[aria-pressed=true] { background: #155478; border-color: #155478; color: white; font-weight: 600; }
+.map-tools button:disabled { opacity: .55; cursor: default; }
+.map-tools button:focus-visible, .point-sheet button:focus-visible { outline: 3px solid #167bab; outline-offset: 2px; }
+.mode-hint, .empty-points, .point-sheet header span { color: #4c6373; font-size: .9rem; }
+.mode-hint { margin-inline-start: .25rem; }
+.map-workbench {
+  display: grid; grid-template-columns: minmax(0, 1fr) clamp(14rem, 20vw, 18rem);
+  gap: .7rem; height: clamp(400px, 55vh, 640px);
+}
+.map { min-width: 0; overflow: hidden; border-radius: .6rem; }
+.point-sheet { min-width: 0; overflow: auto; overflow-wrap: anywhere; background: #f8fafc; border: 1px solid #cedae2; padding: 0 .85rem .85rem; border-radius: .6rem; }
+.point-sheet header { display: flex; justify-content: space-between; align-items: center; gap: .4rem;
+  position: sticky; top: 0; background: #f8fafc; padding: .5rem 0; z-index: 1; }
+.close-detail { flex-shrink: 0; padding: .2rem .5rem; font-size: .9rem; }
+.point-list { list-style: none; padding: 0; margin: 0; }
+.point-list button { display: flex; align-items: center; justify-content: space-between; gap: .4rem; width: 100%;
+  font: inherit; text-align: left; background: white; color: #19364a; border: 1px solid #cedae2; border-radius: .35rem;
+  padding: .45rem .6rem; margin-top: .25rem; }
+.point-list small { color: #874000; flex-shrink: 0; }
+.point-sheet input, .point-sheet textarea { box-sizing: border-box; width: 100%; min-width: 0; }
+@media (max-width: 900px) {
+  .map-workbench { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .map { height: 400px; }
+  .point-sheet { max-height: 20rem; }
+}
 .point-sheet h3, .point-sheet h4 { margin: .35rem 0; }
 .point-sheet label { display: grid; gap: .25rem; margin: .45rem 0; }
 .point-sheet textarea { resize: vertical; padding: .4rem; font: inherit; }
