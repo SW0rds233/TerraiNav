@@ -190,7 +190,7 @@ const analysisResult = ref<AnalysisResult>({ heatmap: '', path: '', stats: null,
 const analysisProgress = ref<AnalysisProgress>({ status: 'idle', message: '准备分析', progress_percent: 0 })
 
 // ========== 计算属性 ==========
-const canAnalyze = computed(() => apiKey.value && !analyzing.value && mapBounds.value !== null)
+const canAnalyze = computed(() => apiKey.value !== '' && !analyzing.value && mapBounds.value !== null)
 
 const analysisTip = computed(() => {
   if (analyzing.value) return analysisProgress.value.message || '正在分析中...'

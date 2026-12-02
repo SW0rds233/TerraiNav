@@ -285,9 +285,10 @@ function emitBounds() {
 // ========== 块选择 ==========
 function parseStartPoint(sp: string): { r: number; c: number } | null {
   // 格式: row,col (0-based, 如 0,0 = 左上角)
-  const parts = sp.split(',').map((s) => parseInt(s.trim()))
-  if (parts.length !== 2 || isNaN(parts[0]) || isNaN(parts[1])) return null
-  return { r: parts[0], c: parts[1] }
+  const parts = sp.split(',').map((s) => parseInt(s.trim(), 10))
+  const [r, c] = parts
+  if (parts.length !== 2 || r === undefined || c === undefined || isNaN(r) || isNaN(c)) return null
+  return { r, c }
 }
 
 // ========== 生命周期 ==========
