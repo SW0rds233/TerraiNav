@@ -7,7 +7,7 @@
 - datetime.utcnow → datetime.now(timezone.utc)，修复 Python 3.12+ 弃用警告
 """
 
-from sqlalchemy import Column, Integer, String, Date, DateTime, ForeignKey, Text, LargeBinary
+from sqlalchemy import Column, Integer, String, Date, DateTime, ForeignKey, Text, LargeBinary, Double, UniqueConstraint
 from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
@@ -34,6 +34,29 @@ class InspectionRun(Base):
     name = Column(String(200), nullable=False)
     created_at = Column(DateTime, default=_utcnow, nullable=False)
     payload = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=False)
+
+
+class Facility(Base):
+    __tablename__ = "inspection_facilities"
+    __table_args__ = (UniqueConstraint("user_id", "request_id"),)
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    request_id = Column(String(36), nullable=False)
+    name = Column(String(60), nullable=False)
+    items = Column(Text, nullable=False)
+    lat = Column(Double, nullable=False)
+    lng = Column(Double, nullable=False)
+
+    def as_dict(self):
+        return dict(id=self.id, name=self.name, items=self.items, lat=self.lat, lng=self.lng)
+
+
+class RunFacility(Base):
+    """Facility location in the grid at the time this run was saved."""
+    __tablename__ = "inspection_run_facilities"
+    run_id = Column(String(36), ForeignKey("inspection_runs.id"), primary_key=True)
+    facility_id = Column(Integer, ForeignKey("inspection_facilities.id"), primary_key=True)
+    cell = Column(Integer, nullable=False)
 
 
 class InspectionResult(Base):

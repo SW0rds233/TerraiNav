@@ -12,7 +12,7 @@
         <ul v-else>
           <li v-for="r in dueReviews" :key="r.run + ':' + r.point">
             <router-link :to="{name:'map-analysis',query:{run:r.run,point:r.point}}">
-              {{ r.name || '检查点' }}（{{ r.point }}号格）</router-link>
+              {{ r.name || '检查点' }}（{{ r.cell ?? r.point }}号格）</router-link>
             · {{ r.task }} · {{ r.reviewDate }}
           </li>
         </ul>
@@ -130,7 +130,7 @@ import { runs, requestError } from './inspectionHistory'
 import { useInspectionDay } from './inspectionResults'
 
 const today = useInspectionDay()
-const scheduled = ref<{run:string; task:string; point:number; name:string; reviewDate:string}[]>([])
+const scheduled = ref<{run:string; task:string; point:number; cell?: number; name:string; reviewDate:string}[]>([])
 const dueReviews = computed(() => scheduled.value.filter(r => r.reviewDate <= today.value))
 const savedRuns = ref<{id:string; name:string; created:string}[]>([])
 const runError = ref(''), runLoading = ref(true)

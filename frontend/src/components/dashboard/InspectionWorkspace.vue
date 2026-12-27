@@ -1,10 +1,12 @@
 <template>
   <section class="workspace" @keydown.esc="handleEscape">
-    <form v-if="!locked" class="toolbar" @submit.prevent="capture">
+    <form v-if="!locked" class="toolbar" @submit.prevent="capture(false)">
       <label>行 <input type="number" v-model.number="rows" min="1" max="24" required></label>
       <label>列 <input type="number" v-model.number="cols" min="1" max="24" required></label>
       <label><input type="checkbox" v-model="classify"> 地表识别（使用已连接模型）</label>
       <button :disabled="busy || !bounds">{{ busy ? '正在获取选区…' : '固定当前视野并分析' }}</button>
+      <button v-if="data && (rows !== data.rows || cols !== data.cols)" type="button" :disabled="busy || !bounds"
+        @click="capture(true)">重新划分原选区</button>
       <router-link to="/dashboard/terrain-analysis">原版分析与模型配置</router-link>
     </form>
     <div v-if="locked" class="toolbar">
@@ -21,12 +23,18 @@
     </div>
     <div class="map-workbench">
       <div class="map">
-        <MapSelector ref="selector" :grid-rows="0" :grid-cols="0" :editable="false"
-          @update:bounds="bounds = $event" />
+        <InspectionMap ref="selector" :snapshot="data" :start="start?.id ?? null"
+          :selected-cells="selectedCells" :due-cells="dueCells" :facilities="visibleFacilities"
+          :selected="ids" :due="reviewPoints" :routes="routes"
+          @bounds="bounds = $event" @cell="select" @facility="selectMarker" />
       </div>
-      <aside class="point-sheet" :aria-label="activeInfo ? '检查点详情' : '检查点列表'">
+      <aside class="point-sheet" :aria-label="picker ? '设施选择' : activeInfo ? '检查点详情' : '检查点列表'">
+        <FacilityPicker v-if="picker" :facilities="pickerFacilities" :selected-ids="ids"
+          :cell-id="picker.cell" :position="picker.position" :readonly="locked" :busy="busy"
+          :error="pickerError" @create="registerFacility" @add="addFacility" @view="openDetails"
+          @close="picker = null" @show-all="showLibrary" />
         <header v-if="activePoint && activeInfo">
-          <h3 ref="detailHeading" tabindex="-1">检查点 · {{ activePoint }} 号格</h3>
+          <h3 ref="detailHeading" tabindex="-1">{{ version === 2 ? '设施 F-' + activePoint : '检查点' }} · {{ gridOf(activePoint) }} 号格</h3>
           <button type="button" class="close-detail" aria-label="关闭检查点详情"
             @click="closeDetails">收起</button>
         </header>
@@ -39,20 +47,24 @@
             :saving="savingResult" :error="resultError" @submit="saveResult" />
         </KeepAlive>
         <template v-if="activePoint && activeInfo && !locked">
-          <label>检查点名称<input v-model="activeInfo.name" maxlength="60" placeholder="例如：东门照明" /></label>
-          <label>检查事项<textarea v-model="activeInfo.items" rows="3" maxlength="2000"
+          <label>{{ version === 2 ? '本次任务显示名' : '检查点名称' }}<input v-model="activeInfo.name" maxlength="60" placeholder="例如：东门照明" /></label>
+          <label>{{ version === 2 ? '本次检查事项' : '检查事项' }}<textarea v-model="activeInfo.items" rows="3" maxlength="2000"
             placeholder="可逐行填写检查内容"></textarea></label>
+          <button v-if="version === 2" type="button" @click="toggleDue(activePoint)">
+            {{ due.includes(activePoint) ? '取消此设施到期标记' : '标记此设施到期' }}
+          </button>
           <button type="button" class="remove" @click="removePoint(activePoint)">从本次任务移除</button>
           <small>保存任务后可回填巡查结果。</small>
         </template>
-        <template v-if="!activeInfo">
-          <header><h3>检查点列表</h3><span>{{ ids.length }} 个</span></header>
-          <p v-if="!ids.length" class="empty-points">添加检查点后，可在这里查看名称与事项。</p>
+        <template v-if="!activeInfo && !picker">
+          <header><h3>{{ version === 2 ? '本次任务设施' : '检查点列表' }}</h3><span>{{ ids.length }} 处</span></header>
+          <button v-if="data && version === 2 && !locked" type="button" class="library-action" :disabled="busy" @click="showLibrary">打开选区设施库</button>
+          <p v-if="!ids.length" class="empty-points">{{ version === 2 ? '从设施库选取已有设施，或点击地图登记设施。' : '添加检查点后，可在这里查看名称与事项。' }}</p>
           <ul v-else ref="pointList" class="point-list">
             <li v-for="id in ids" :key="id">
               <button type="button" :data-point="id" :disabled="busy || savingResult"
-                :aria-label="'查看' + pointLabel(id)" @click="openDetails(id)">
-                <span>{{ pointLabel(id) }}</span><small v-if="reviewPoints.includes(id)">到期</small>
+                :aria-label="'查看' + pointLabel(id) + (version === 2 ? ' F-' + id : '')" @click="openDetails(id)">
+                <span>{{ pointLabel(id) }}<small v-if="version === 2" class="identity-code">F-{{ id }}</small></span><small v-if="reviewPoints.includes(id)">到期</small>
               </button>
             </li>
           </ul>
@@ -62,7 +74,7 @@
     <template v-if="data">
       <p>固定选区 {{ data.rows }} × {{ data.cols }} 格，数据可用 {{ available.length }}/{{ data.cells.length }}，
         高程有效 {{ data.cells.filter(c => c.elevation_m !== null).length }}/{{ data.cells.length }}。
-        灰色格表示缺失，可点击查看原因。重新固定视野将重置点位。</p>
+        灰色格表示缺失，可点击查看原因。<template v-if="!locked">{{ version === 2 ? '重新固定视野时保留仍在可用格内的已选设施。' : '此副本使用原格心检查点。重新固定选区后，需要从设施库重新选择。' }}</template></p>
       <div class="toolbar">
         <label>巡查速度（km/h）<input type="number" v-model.number="speed" min="0.1" step="0.1" :disabled="locked"></label>
       </div>
@@ -105,7 +117,7 @@
           </template>
         </article>
       </div>
-      <small>里程为相邻格心经纬度间的地表直线距离之和，包含返回起点。时间按匀速及每点停留 1 分钟估算。</small>
+      <small>里程按{{ version === 2 ? '设施坐标' : '格心坐标' }}估算，包含返回起点。每点停留 1 分钟。</small>
       <form v-if="!locked" class="toolbar" @submit.prevent="save">
         <label>任务名称 <input v-model.trim="taskName" required maxlength="200" /></label>
         <button :disabled="busy || !start || !ids.length || !validParams">保存到历史记录</button>
@@ -115,21 +127,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, shallowRef, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { runs, requestError } from './inspectionHistory'
 import PointResultForm from './PointResultForm.vue'
 import { useInspectionDay, type PointResult } from './inspectionResults'
-import L from 'leaflet'
 import axios from 'axios'
-import MapSelector from './MapSelector.vue'
-import { plan, type Cell, type ReviewOrder } from './inspectionPlan'
+import InspectionMap from './InspectionMap.vue'
+import FacilityPicker from './FacilityPicker.vue'
+import { containingCell, facilityStop, locateFacilities, type Facility, type Bounds, type Snapshot, type LocatedFacility } from './facilities'
+import { plan, type Cell, type Position, type ReviewOrder } from './inspectionPlan'
 
-interface Bounds { north: number; south: number; east: number; west: number }
-interface Snapshot { bounds: Bounds; rows: number; cols: number; cells: Cell[]; image: string }
 interface PointInfo { name: string; items: string }
 interface SavedRun {
-  version: 1; name: string; snapshot: Snapshot; start: number; points: number[]
+  version: 1 | 2; name: string; snapshot: Snapshot; start: number; points: number[]
+  facilities?: Facility[]
   due: number[]; speed: number; budget: number; classified: boolean
   pointInfo?: Record<number, PointInfo>
   reviewOrder?: ReviewOrder
@@ -139,11 +151,28 @@ const runId = String(route.query.run || route.query.copy || '')
 const locked = Boolean(route.query.run)
 const taskName = ref('双任务巡查')
 let saveId = crypto.randomUUID()
-const selector = ref<InstanceType<typeof MapSelector> | null>(null)
+const selector = ref<InstanceType<typeof InspectionMap> | null>(null)
 const bounds = ref<(Bounds & { zoom: number }) | null>(null)
 const rows = ref(4), cols = ref(4), speed = ref(4), budget = ref(20)
 const classify = ref(false), busy = ref(false), error = ref(''), feedback = ref('')
 const data = shallowRef<Snapshot | null>(null)
+const version = ref<1 | 2>(2)
+const facilities = shallowRef<Facility[]>([])
+const located = computed(() => locateFacilities(facilities.value, data.value))
+const visibleFacilities = computed(() => [...located.value.values()].filter(entry => !entry.cell.missing))
+const picker = ref<{ cell: number | null; position: Position | null } | null>(null)
+const pickerError = ref('')
+const pickerFacilities = computed(() => visibleFacilities.value
+  .filter(entry => !picker.value?.cell || entry.cell.id === picker.value.cell).map(entry => entry.facility))
+function gridOf(id: number) { return version.value === 1 ? id : located.value.get(id)?.cell.id }
+function stopOf(id: number) {
+  return version.value === 1 ? data.value!.cells[id - 1]! : facilityStop(located.value.get(id)!.facility)
+}
+function showLibrary() {
+  pickerError.value = ''
+  activePoint.value = null
+  picker.value = { cell: null, position: null }
+}
 const mapTools = [
   { value: 'start', label: '设置起点', hint: '点击可用格设置共同起点。' },
   { value: 'point', label: '添加或查看检查点', hint: '点击空格添加检查点，点击已有点查看详情。' },
@@ -151,10 +180,15 @@ const mapTools = [
 ] as const
 type MapTool = typeof mapTools[number]['value']
 const tool = ref<MapTool>('start')
-const toolHint = computed(() => mapTools.find(mode => mode.value === tool.value)?.hint)
+const toolHint = computed(() => {
+  if (version.value === 2 && tool.value === 'point') return '点设施查看详情，点地图位置登记或选择同格设施。'
+  if (version.value === 2 && tool.value === 'due') return '点设施标记到期；同格多处可在详情中分别标记。'
+  return mapTools.find(mode => mode.value === tool.value)?.hint
+})
 function chooseTool(mode: MapTool) {
   tool.value = mode
   activePoint.value = null
+  picker.value = null
   feedback.value = ''
 }
 const start = shallowRef<Cell | null>(null)
@@ -183,6 +217,7 @@ const activeInfo = computed(() => activePoint.value === null ? undefined : point
 const detailHeading = ref<HTMLElement | null>(null)
 const pointList = ref<HTMLUListElement | null>(null)
 function openDetails(id: number) {
+  picker.value = null
   activePoint.value = id
   resultError.value = ''
   nextTick(() => detailHeading.value?.focus({ preventScroll: true }))
@@ -199,8 +234,9 @@ function handleEscape(event: KeyboardEvent) {
   }
 }
 function pointLabel(id: number) {
-  const name = pointInfo.value[id]?.name.trim()
-  return name ? name + '（' + id + '号格）' : id + '号格'
+  const name = pointInfo.value[id]?.name.trim() || (version.value === 2 ? located.value.get(id)?.facility.name : '')
+  const cell = gridOf(id)
+  return name ? name + '（' + cell + '号格）' : cell + '号格'
 }
 function removePoint(id: number) {
   ids.value = ids.value.filter(point => point !== id)
@@ -219,15 +255,14 @@ const reviewChoices = [
 const comparisons = computed(() => {
   const origin = start.value, snap = data.value
   if (!origin || !snap || !validParams.value) return null
-  const stops = reviewPoints.value.map(id => snap.cells[id - 1]!)
+  const stops = reviewPoints.value.map(stopOf)
   return reviewChoices.map(choice => ({
     ...choice, result: plan(origin, stops, speed.value, budget.value, choice.order),
   }))
 })
 const plans = computed(() => {
   if (!start.value || !data.value) return []
-  const cells = data.value.cells
-  const ordered = ids.value.map(id => cells[id - 1]!)
+  const ordered = ids.value.map(stopOf)
   return [
     { name: '例行巡查', description: '按录入顺序访问全部检查点', color: '#075e99', review: false,
       result: validSpeed.value ? plan(start.value, ordered, speed.value) : null },
@@ -235,8 +270,10 @@ const plans = computed(() => {
       result: comparisons.value?.find(entry => entry.order === reviewOrder.value)?.result ?? null },
   ]
 })
-let overlay: L.LayerGroup | undefined
-let imagery: L.ImageOverlay | undefined
+const selectedCells = computed(() => new Set(ids.value.map(gridOf).filter((n): n is number => n !== undefined)))
+const dueCells = computed(() => new Set(reviewPoints.value.map(gridOf).filter((n): n is number => n !== undefined)))
+const routes = computed(() => plans.value.flatMap(p => p.result?.visited.length
+  ? [{ route: p.result.route, color: p.color, review: p.review }] : []))
 let controller: AbortController | undefined
 onMounted(async () => {
   if (!runId) return
@@ -247,13 +284,18 @@ onMounted(async () => {
     const [{ data: r }, { data: savedResults }] = await Promise.all([
       runs.get<SavedRun>(runId, options), runs.get<PointResult[]>(runId + '/results', options),
     ])
-    if (r.version !== 1) throw new Error('未知任务版本')
+    if (r.version !== 1 && r.version !== 2) throw new Error('未知任务版本')
+    version.value = r.version
+    facilities.value = r.version === 2 && !locked ? (await runs.get<Facility[]>('facilities', options)).data : r.facilities ?? []
     rows.value = r.snapshot.rows
     cols.value = r.snapshot.cols
     data.value = r.snapshot
     start.value = r.snapshot.cells[r.start - 1]!
     ids.value = r.points
-    pointInfo.value = Object.fromEntries(r.points.map(id => [id, r.pointInfo?.[id] ?? { name: '', items: '' }]))
+    pointInfo.value = Object.fromEntries(r.points.map(id => {
+      const f = located.value.get(id)?.facility
+      return [id, r.pointInfo?.[id] ?? { name: f?.name ?? '', items: f?.items ?? '' }]
+    }))
     due.value = r.due
     results.value = Object.fromEntries(savedResults.map(item => [item.point, item]))
     if (!locked) {
@@ -271,7 +313,7 @@ onMounted(async () => {
     const focusPoint = Number(route.query.point)
     if (locked && ids.value.includes(focusPoint)) activePoint.value = focusPoint
     const b = r.snapshot.bounds
-    selector.value?.getMap()?.fitBounds([[b.south, b.west], [b.north, b.east]], { animate: false })
+    selector.value?.fit(b)
   } catch (err) { error.value = requestError(err) }
   finally { busy.value = false }
 })
@@ -280,7 +322,8 @@ async function save() {
   if (!data.value || !start.value || busy.value || locked || !validParams.value || !ids.value.length) return
   busy.value = true
   error.value = ''
-  const record: SavedRun = { version: 1, name: taskName.value, snapshot: data.value,
+  const record: SavedRun = { version: version.value, name: taskName.value, snapshot: data.value,
+    facilities: version.value === 2 ? ids.value.map(id => located.value.get(id)!.facility) : undefined,
     start: start.value.id, points: ids.value, due: due.value, speed: speed.value,
     budget: budget.value, reviewOrder: reviewOrder.value,
     classified: capturedClassification.value, pointInfo: pointInfo.value }
@@ -293,38 +336,100 @@ async function save() {
   } finally { busy.value = false }
 }
 const capturedClassification = ref(false)
-async function capture() {
+async function capture(sameRegion: boolean) {
   if (!bounds.value || busy.value) return
   const request = { ...bounds.value, rows: rows.value, cols: cols.value, classify: classify.value }
+  if (sameRegion && data.value) Object.assign(request, data.value.bounds, { zoom: data.value.zoom ?? request.zoom })
   busy.value = true
   error.value = ''
   controller = new AbortController()
   try {
     const base = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000'
-    const result = await axios.post<Snapshot>(base + '/api/inspection_snapshot', request, {
-      signal: controller.signal, timeout: 480000,
-      headers: { 'X-Session-Token': localStorage.getItem('terrainav_session_token') || '' },
-    })
-    start.value = null
-    ids.value = []
-    pointInfo.value = {}
+    const [result, registry] = await Promise.all([
+      axios.post<Snapshot>(base + '/api/inspection_snapshot', request, {
+        signal: controller.signal, timeout: 480000,
+        headers: { 'X-Session-Token': localStorage.getItem('terrainav_session_token') || '' },
+      }),
+      runs.get<Facility[]>('facilities', { signal: controller.signal }),
+    ])
+    const next = { ...result.data, zoom: request.zoom }
+    const nextLocations = locateFacilities(registry.data, next)
+    const keep = version.value === 2 ? ids.value.filter(id => {
+      const entry = nextLocations.get(id)
+      return entry && !entry.cell.missing
+    }) : []
+    const origin = start.value ? containingCell(next.cells, ...start.value.center) : null
+    start.value = origin && !origin.missing ? origin : null
+    pointInfo.value = Object.fromEntries(keep.map(id => [id, pointInfo.value[id]!]))
+    due.value = due.value.filter(id => keep.includes(id))
+    ids.value = keep
     activePoint.value = null
-    due.value = []
-    tool.value = 'start'
+    picker.value = null
+    version.value = 2
+    facilities.value = registry.data
+    tool.value = start.value ? 'point' : 'start'
     feedback.value = ''
-    data.value = result.data
+    data.value = next
     capturedClassification.value = request.classify
   } catch (err) {
     error.value = axios.isAxiosError(err) ? err.response?.data?.error || err.message : '获取选区失败'
   } finally { busy.value = false }
 }
 
-function select(cell: Cell) {
+function addFacility(id: number) {
+  const entry = located.value.get(id)
+  if (locked || !entry || entry.cell.missing) return
+  if (!ids.value.includes(id)) {
+    ids.value.push(id)
+    pointInfo.value[id] = { name: entry.facility.name, items: entry.facility.items }
+  }
+  openDetails(id)
+}
+
+let lastRegistration = { signature: '', key: '' }
+async function registerFacility(name: string, items: string) {
+  const position = picker.value?.position
+  if (!position || busy.value || locked) return
+  const payload = { name, items, lat: position[0], lng: position[1] }
+  const signature = JSON.stringify(payload)
+  if (lastRegistration.signature !== signature) lastRegistration = { signature, key: crypto.randomUUID() }
+  busy.value = true
+  pickerError.value = ''
+  try {
+    const { data: f } = await runs.post<Facility>('facilities', { ...payload, requestId: lastRegistration.key })
+    facilities.value = [...facilities.value.filter(old => old.id !== f.id), f]
+    addFacility(f.id)
+    lastRegistration.signature = ''
+  } catch (err) { pickerError.value = requestError(err) }
+  finally { busy.value = false }
+}
+
+function toggleDue(id: number) {
+  due.value = due.value.includes(id) ? due.value.filter(point => point !== id) : [...due.value, id]
+  feedback.value = pointLabel(id) + (due.value.includes(id) ? '已标记到期。' : '已取消到期标记。')
+}
+function selectMarker(entry: LocatedFacility) {
   if (busy.value || savingResult.value) return
+  const { facility: f, cell } = entry
+  if (!locked && tool.value === 'start') return select(cell, [f.lat, f.lng])
+  if (ids.value.includes(f.id)) {
+    openDetails(f.id)
+    if (!locked && tool.value === 'due') toggleDue(f.id)
+  } else select(cell, [f.lat, f.lng])
+}
+function select(cell: Cell, position: Position) {
+  if (busy.value || savingResult.value) return
+  if (version.value === 2 && data.value) cell = containingCell(data.value.cells, ...position) ?? cell
   resultError.value = ''
   feedback.value = '格 ' + cell.id + ' · ' + (cell.cover ?? '无地表分类') + ' · ' +
     (cell.elevation_m === null ? '高程缺失' : cell.elevation_m + ' m')
   if (cell.missing) { feedback.value += ' · ' + cell.missing; return }
+  if (version.value === 2 && (locked || tool.value !== 'start')) {
+    activePoint.value = null
+    pickerError.value = ''
+    picker.value = { cell: cell.id, position: locked ? null : position }
+    return
+  }
   if (locked) {
     if (ids.value.includes(cell.id)) openDetails(cell.id)
   } else if (tool.value === 'start') {
@@ -342,35 +447,7 @@ function select(cell: Cell) {
   }
 }
 
-watch(data, snap => {
-  const map = selector.value?.getMap()
-  if (!map || !snap) return
-  imagery?.remove()
-  const b = snap.bounds
-  imagery = L.imageOverlay(snap.image, [[b.south, b.west], [b.north, b.east]]).addTo(map)
-})
-
-watch([data, plans, ids, due, start], () => {
-  const map = selector.value?.getMap()
-  const snap = data.value
-  if (!map || !snap) return
-  overlay?.remove()
-  overlay = L.layerGroup().addTo(map)
-  for (const cell of snap.cells) {
-    const selected = ids.value.includes(cell.id)
-    const rect = L.rectangle([cell.nw, cell.se], { color: cell.missing ? '#525252' : '#1e6294',
-      weight: 1, fillOpacity: cell.missing ? 0.85 : selected ? 0.35 : 0.04 }).addTo(overlay)
-    const label = start.value?.id === cell.id ? '起点 ' : reviewPoints.value.includes(cell.id) ? '复查 ' : selected ? '巡查 ' : ''
-    rect.bindTooltip(label + cell.id + (cell.missing ? ' 缺失' : ''), { permanent: true, direction: 'center' })
-    rect.on('click', () => select(cell))
-  }
-  for (const [index, p] of plans.value.entries()) {
-    if (p.result?.visited.length) L.polyline(p.result.route, { color: p.color, weight: index ? 3 : 5,
-      dashArray: index ? '7 6' : undefined, interactive: false }).addTo(overlay)
-  }
-}, { deep: true })
-
-onBeforeUnmount(() => { controller?.abort(); overlay?.remove(); imagery?.remove() })
+onBeforeUnmount(() => controller?.abort())
 </script>
 
 <style scoped>
@@ -404,6 +481,9 @@ button { cursor: pointer; }
   font: inherit; text-align: left; background: white; color: #19364a; border: 1px solid #cedae2; border-radius: .35rem;
   padding: .45rem .6rem; margin-top: .25rem; }
 .point-list small { color: #874000; flex-shrink: 0; }
+.point-list .identity-code { display: block; margin-top: .15rem; color: #4c6373; font-variant-numeric: tabular-nums; }
+.library-action { width: 100%; margin-bottom: .4rem; border: 1px solid #9cbac0; border-radius: .35rem;
+  color: #15525b; background: white; font: inherit; }
 .point-sheet input, .point-sheet textarea { box-sizing: border-box; width: 100%; min-width: 0; }
 @media (max-width: 900px) {
   .map-workbench { grid-template-columns: minmax(0, 1fr); height: auto; }
