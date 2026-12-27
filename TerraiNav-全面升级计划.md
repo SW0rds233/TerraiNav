@@ -2,7 +2,7 @@
 
 **从地形分块、可疑度热力图到可解释的巡查计划**
 
-2026-12-27 · v1.2 · 已确定 A+ 轮设计范围。以本地 `main` 的 `450689d` 与未提交设施库改动为基础。[离线预览](demo/index.html)和[分轮评审记录](demo/README.md)仅面向设计评审。A+ 确认后再进入 B 轮，正式工作台与服务保持原状。
+2026-12-27 · v1.3 · A+ 已确认，设施库作为独立前置提交保留。B 轮已接入正式页面和服务，等待评审。见[杭州测试报告](docs/round-b/README.md)、[A+ 离线预览](demo/index.html)与[设计评审记录](demo/README.md)。
 
 ## 1. 这次升级要解决什么
 
@@ -43,30 +43,32 @@ flowchart LR
 
 **关键设计决策**是让热力图和候选点读取同一份逐格结果。调色、平滑、开关图层都不改变候选。改预算只重排路线，改一格判读只更新受影响的结果。用户应当能回到上一步，不必重新付出整张图的识别成本。
 
-## 2. 现有算法实际做了什么
+## 2. B 轮前的算法基线
 
-目前有两条独立流程。[地形分析页](frontend/src/components/dashboard/MapAnalysis.vue#L311)调用 `/api/analyze_map_region`，经[后端分析任务](backend/api.py#L304)完成识别、评分、选点、制图与蚁群排序。[默认巡查工作台](frontend/src/components/dashboard/InspectionWorkspace.vue#L339)调用 `/api/inspection_snapshot`，按设施和预约组成任务，在[前端规划器](frontend/src/components/dashboard/inspectionPlan.ts#L26)计算访问顺序。地形评分目前没有进入设施复查规划，地形模式的 ACO 也没有按沿途地形计算代价。
+以下复现记录保留改造前的现象，行号链接指向设施库提交 `42ed07f`。当前空间关系与显示方式以[本轮结果](docs/round-b/README.md)为准。
+
+目前有两条独立流程。[地形分析页](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/frontend/src/components/dashboard/MapAnalysis.vue#L311)调用 `/api/analyze_map_region`，经[后端分析任务](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/api.py#L304)完成识别、评分、选点、制图与蚁群排序。[默认巡查工作台](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/frontend/src/components/dashboard/InspectionWorkspace.vue#L339)调用 `/api/inspection_snapshot`，按设施和预约组成任务，在[前端规划器](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/frontend/src/components/dashboard/inspectionPlan.ts#L26)计算访问顺序。地形评分目前没有进入设施复查规划，地形模式的 ACO 也没有按沿途地形计算代价。
 
 ### 本次已核对的四个例子
 
 | 范围 | 输入与观察 | 直接影响 |
 |---|---|---|
-| 行列解析，离线调用现有解析函数 | 输入 `3*5`，地图预览使用 3 行 5 列，后端返回 5 行 3 列。把地图右上格 `(0,4)` 设为起点，后端报越界。 | 方形网格掩盖了问题。优先把非方形案例作为验收入口。[表单](frontend/src/components/dashboard/MapControls.vue#L126) · [地图与摘要](frontend/src/components/dashboard/MapAnalysis.vue#L21) · [解析器](backend/api.py#L131) |
-| 热力图，离线合成矩阵 | 3 行 5 列，仅左上角 100，其余 0。调用实际 `get_pure_heatmap`，按 API 保存参数在内存导出。请求 500×300，得到 780×480 PNG，最红像素位于从左上起算的 (15,464)，即左下方。 | 首行南北翻转已在图像输出端复现。保存还改变尺寸并带边距。需分别验收图片方向和落图位置。[绘图](backend/path.py#L595) · [保存](backend/api.py#L199) |
-| 选点，离线调用现有函数 | 3×5 全部 30 分仍选出 3 点，页面的 ≥40 筛选会隐藏它们。单格 45 分进入聚类时触发 `ValueError`。 | 可能出现列表空白但图上有线。空集、单点、全同分需要独立处理。[选点](backend/path.py#L63) · [前端过滤](frontend/src/components/dashboard/MapAnalysis.vue#L212) |
-| 评分，复算仓库权重 | 六项权重依次约为高程 11.51%、类型 15.36%、坡度 20.09%、隐蔽性 8.49%、通视 6.06%、模型给出的威胁等级 38.49%。仅将最后一项从 1 级改为 3 级，总分就会变化约 30.79 分。 | 同一影像产生的判断和特征可能被重复计权。应保留旧结果供对照，把新分数拆成能核对的来源。[权重](backend/assess.py#L42) · [原说明](backend/README.md#L182) |
+| 行列解析，离线调用现有解析函数 | 输入 `3*5`，地图预览使用 3 行 5 列，后端返回 5 行 3 列。把地图右上格 `(0,4)` 设为起点，后端报越界。 | 方形网格掩盖了问题。优先把非方形案例作为验收入口。[表单](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/frontend/src/components/dashboard/MapControls.vue#L126) · [地图与摘要](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/frontend/src/components/dashboard/MapAnalysis.vue#L21) · [解析器](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/api.py#L131) |
+| 热力图，离线合成矩阵 | 3 行 5 列，仅左上角 100，其余 0。调用实际 `get_pure_heatmap`，按 API 保存参数在内存导出。请求 500×300，得到 780×480 PNG，最红像素位于从左上起算的 (15,464)，即左下方。 | 首行南北翻转已在图像输出端复现。保存还改变尺寸并带边距。需分别验收图片方向和落图位置。[绘图](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/path.py#L595) · [保存](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/api.py#L199) |
+| 选点，离线调用现有函数 | 3×5 全部 30 分仍选出 3 点，页面的 ≥40 筛选会隐藏它们。单格 45 分进入聚类时触发 `ValueError`。 | 可能出现列表空白但图上有线。空集、单点、全同分需要独立处理。[选点](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/path.py#L63) · [前端过滤](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/frontend/src/components/dashboard/MapAnalysis.vue#L212) |
+| 评分，复算仓库权重 | 六项权重依次约为高程 11.51%、类型 15.36%、坡度 20.09%、隐蔽性 8.49%、通视 6.06%、模型给出的威胁等级 38.49%。仅将最后一项从 1 级改为 3 级，总分就会变化约 30.79 分。 | 同一影像产生的判断和特征可能被重复计权。应保留旧结果供对照，把新分数拆成能核对的来源。[权重](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/assess.py#L42) · [原说明](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/README.md#L182) |
 
 ### 从代码还能看出的风险
 
 | 环节 | 风险与依据 | 优先做法 |
 |---|---|---|
-| 选区与异步返回 | [旧拼图](backend/api.py#L1216)保留相交的整块瓦片，失败部分留灰。[页面](frontend/src/components/dashboard/MapAnalysis.vue#L359)在结果返回时读取最新视野。即便用户没拖图，也可能把比选区更大的影像压回选区。 | 复用[巡查快照的裁切逻辑](backend/inspection.py#L29)，用提交时边界完成切块、计算和叠加。 |
-| 分块尺度 | [旧分块器](backend/agent.py#L228)整除宽高，尾部可能丢像素。调用未传实际比例尺，按默认 0.5 米/像素描述范围，并把块高同时用作宽高。 | 从真实地理边界计算宽、高、中心和单位。让显示底图与识别输入分开，避免用户切到等高线后把渲染图送去识别地表。 |
-| 模型输出与高程 | [提示词](backend/agent.py#L258)要求高程、坡度必须给数字。[DEM 注入](backend/api.py#L256)失败会保留模型估值。提示词允许林地、水域，但[评分表](backend/assess.py#L22)未单列，回落到 50。 | 允许未知，统一地物字典。原始观测、模型推断和默认处理分别保留，不把回退值当实测。 |
-| 缺失和坐标 | [并行汇总](backend/agent.py#L293)只保留成功结果，[矩阵](backend/assess.py#L211)从幸存坐标重建并填零。缺一格可能变 0，缺一整行可能压缩位置。 | 先建完整网格，再按格号写回。失败用空值并保存原因。有效零分计入统计，失败单列。 |
-| 颜色与路线 | [热图](backend/path.py#L603)使用本图极值和 8 倍上采样。[路径图](backend/path.py#L657)本身带热图，[前端](frontend/src/components/dashboard/MapSelector.vue#L394)又叠加两张图片。 | 默认连续趋势、可切换原始格面，路线独立绘制。解决关掉热图仍有底色，以及不同地图相同颜色含义不一致的问题。 |
-| 选点与排序 | 当前按 65% 分位筛选，用格距 1.4 聚类，小簇取取整中心，大簇取前 3，再补回所有 ≥70 格。[规划](backend/api.py#L398)直接把起点拼到点集前，[距离](backend/path.py#L257)以行列坐标计算。 | 代表点须来自有效候选。去除重复起点，保留同址事项。按米、秒计价，区分分数排名和访问顺序。 |
-| 历史与复现 | [旧分析记录](frontend/src/components/dashboard/MapAnalysis.vue#L368)把热力图地址也写进原图字段。[巡查记录](backend/inspection_history.py#L72)只支持 v1/v2 和两种策略。 | 历史缺失的原图标为不可追溯。新版保存真实输入、逐格证据、候选决策、规划结果，旧版按原语义读取。 |
+| 选区与异步返回 | [旧拼图](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/api.py#L1216)保留相交的整块瓦片，失败部分留灰。[页面](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/frontend/src/components/dashboard/MapAnalysis.vue#L359)在结果返回时读取最新视野。即便用户没拖图，也可能把比选区更大的影像压回选区。 | 复用[巡查快照的裁切逻辑](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/inspection.py#L29)，用提交时边界完成切块、计算和叠加。 |
+| 分块尺度 | [旧分块器](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/agent.py#L228)整除宽高，尾部可能丢像素。调用未传实际比例尺，按默认 0.5 米/像素描述范围，并把块高同时用作宽高。 | 从真实地理边界计算宽、高、中心和单位。让显示底图与识别输入分开，避免用户切到等高线后把渲染图送去识别地表。 |
+| 模型输出与高程 | [提示词](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/agent.py#L258)要求高程、坡度必须给数字。[DEM 注入](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/api.py#L256)失败会保留模型估值。提示词允许林地、水域，但[评分表](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/assess.py#L22)未单列，回落到 50。 | 允许未知，统一地物字典。原始观测、模型推断和默认处理分别保留，不把回退值当实测。 |
+| 缺失和坐标 | [并行汇总](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/agent.py#L293)只保留成功结果，[矩阵](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/assess.py#L211)从幸存坐标重建并填零。缺一格可能变 0，缺一整行可能压缩位置。 | 先建完整网格，再按格号写回。失败用空值并保存原因。有效零分计入统计，失败单列。 |
+| 颜色与路线 | [热图](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/path.py#L603)使用本图极值和 8 倍上采样。[路径图](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/path.py#L657)本身带热图，[前端](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/frontend/src/components/dashboard/MapSelector.vue#L394)又叠加两张图片。 | 默认连续趋势、可切换原始格面，路线独立绘制。解决关掉热图仍有底色，以及不同地图相同颜色含义不一致的问题。 |
+| 选点与排序 | 当前按 65% 分位筛选，用格距 1.4 聚类，小簇取取整中心，大簇取前 3，再补回所有 ≥70 格。[规划](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/api.py#L398)直接把起点拼到点集前，[距离](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/path.py#L257)以行列坐标计算。 | 代表点须来自有效候选。去除重复起点，保留同址事项。按米、秒计价，区分分数排名和访问顺序。 |
+| 历史与复现 | [旧分析记录](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/frontend/src/components/dashboard/MapAnalysis.vue#L368)把热力图地址也写进原图字段。[巡查记录](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/inspection_history.py#L72)只支持 v1/v2 和两种策略。 | 历史缺失的原图标为不可追溯。新版保存真实输入、逐格证据、候选决策、规划结果，旧版按原语义读取。 |
 
 以上是局部复算和源码核对。未调用在线模型、影像服务或生产数据库，未对正式系统做端到端验证。
 
@@ -83,7 +85,7 @@ flowchart LR
 ### 3.2 分块分为稳定网格和按需细分
 
 1. **第一版先把规则网格做准。** 接口使用明确的 `rows` 和 `cols`，内部行列从 0 起算，左上为原点，行向南、列向东。界面格号为 `row × cols + col + 1`。格号只在所属快照和网格版本内有效。历史字符串沿旧解释读取，不能全局交换旧记录的行列。
-2. **按空间范围裁切。** 在地图投影像素空间划分，每条边界只算一次，最后一格覆盖余量。每格保留真实边界、中心和像素窗口。共同边界沿用[现有行优先归属](frontend/src/components/dashboard/facilities.ts#L13)。新增按目标米数自动建议行列的入口，保留手动 3×5 等预设。
+2. **按空间范围裁切。** 在地图投影像素空间划分，每条边界只算一次，最后一格覆盖余量。每格保留真实边界、中心和像素窗口。共同边界沿用[现有行优先归属](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/frontend/src/components/dashboard/facilities.ts#L13)。新增按目标米数自动建议行列的入口，保留手动 3×5 等预设。
 3. **C+ 先支持人工指定细分，G 再评估自动触发。** 先粗分全图，只对地物混合、相邻区块判读冲突、疑似变化或人工圈选的格子细分。保留父格编号和子格路径。相邻上下文可随图块传入，要求模型只描述中心框。父格与子格不重复计算面积和候选收益。
 4. **停止条件可见。** 影像本身细节不足、达到预算或没有新的可辨信息就停止。原图裁得更小不会凭空增加细节。若需调更高分辨率影像，建立新来源记录并核对时间和配准。
 
@@ -123,7 +125,7 @@ flowchart LR
 
 ### 3.5 热力图是可审阅的结果
 
-- **默认连续态势图。** 在同一任务模板中固定 0–100 分。沿用[原 Python 绘图](backend/path.py#L595)的连续过渡，提供蓝青到黄红的色带和经典绿黄红。地图上仅突出当前选择与少数重点，指向时显出所属格，点击查询原始记录。趋势颜色用于引导查看，不能当作像素级观测。
+- **默认连续态势图。** 在同一任务模板中固定 0–100 分。沿用[原 Python 绘图](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/path.py#L595)的连续过渡，提供蓝青到黄红的色带和经典绿黄红。地图上仅突出当前选择与少数重点，指向时显出所属格，点击查询原始记录。趋势颜色用于引导查看，不能当作像素级观测。
 - **保留原始分块和等值线两种视图。** 分块图核对每个原值，等值线辅助判断高分区域走向。分数、等值线、透明度和调色不改变已确认的设施与路线。底图与热图支持同一视野下拖动分隔线对照。它只比较图层，不能据此判断跨期变化。
 - **先处理坐标和无效值，再上色。** 西北为原点，按固定投影格心定位，外缘限于选区。有效 0 分按色带显示。缺图、拒判和未完成格不参加插值，不跨空洞连线。只对数值做局部有界插值，地物类别和设施编号始终使用原始值。保留各自的质量标记。
 - **交互优先使用 Canvas。** 从评分矩阵、质量状态、有效范围和固定边界绘制透明层，分开绘制点击边界、设施和路线。视野调整只更新渲染。正式接入后，Python 保留静态导出并对齐色标、方向和图层。数据量达到瓶颈后再评估 WebGL。
@@ -162,7 +164,7 @@ flowchart LR
 
 ## 4. 杭州算例揭示了一个比算法名称更有价值的功能
 
-沿用[现有测试中的 3×5 格心坐标](frontend/tests/inspectionPlan.test.mjs)，起点为 1，候选按 15、3、2、6、7 录入。恒速 4 km/h，每点检查 1 分钟，含返程。以[现有球面距离函数](frontend/src/components/dashboard/inspectionPlan.ts#L14)复算两种策略，并枚举包含空方案的全部 326 个无重复有序子集。以下数字只适用于这组格心与这个时间模型。
+沿用[现有测试中的 3×5 格心坐标](frontend/tests/inspectionPlan.test.mjs)，起点为 1，候选按 15、3、2、6、7 录入。恒速 4 km/h，每点检查 1 分钟，含返程。以[现有球面距离函数](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/frontend/src/components/dashboard/inspectionPlan.ts#L14)复算两种策略，并枚举包含空方案的全部 326 个无重复有序子集。以下数字只适用于这组格心与这个时间模型。
 
 | 预算与条件 | 一个可行访问顺序，省略起终点 1 | 覆盖 | 往返里程 | 预计用时 |
 |---|---|---:|---:|---:|
@@ -188,7 +190,7 @@ flowchart LR
 
 ## 5. 前端怎么承接这条流程
 
-沿用[方向 A](前端界面重构方案-方向A.md)的深色地图和[前端落地方案](TerraiNav-项目评估与前端落地方案.md)的分阶段迁移。具体布局以[A+ 轮 Demo](demo/index.html)及其[样式](demo/workbench.css)为参考。继续保留原站横版 Logo、240px 品牌区、64px 导航栏，常规桌面顶栏 64px、右栏 320px、底部摘要 48px。窄屏按 Demo 收纳，地图和顶栏固定，主要列表内部滚动，详情从右栏下方展开。正式页面仍需迁移，Demo 的本地示例并未连接后端。
+沿用[方向 A](前端界面重构方案-方向A.md)的深色地图和[前端落地方案](TerraiNav-项目评估与前端落地方案.md)的分阶段迁移。具体布局以[A+ 轮 Demo](demo/index.html)及其[样式](demo/workbench.css)为参考。继续保留原站横版 Logo、240px 品牌区、64px 导航栏，常规桌面顶栏 64px、右栏 320px、底部摘要 48px。窄屏按 Demo 收纳，地图和顶栏固定，主要列表内部滚动，详情从右栏下方展开。B 轮已将两种正式模式移入共用外壳，Demo 继续保留离线样例。
 
 | 工作状态 | 地图 | 右栏 | 48px 摘要及主操作 |
 |---|---|---|---|
@@ -225,6 +227,13 @@ A 轮把评审重点放在「格 08 选一处设施 → 看到带入结果 → �
 
 A+ 的独立子格数值只用于说明交互。正式版按「快照 ID、父格路径、子行列、证据版本、评分模板版本」保存结果。新层通过配准和质量检查后再替换显示；失败或取消保留上一次可用结果，明确未覆盖范围。局部重算只刷新对应区域和接缝，保留其他分块的人工修订。自动选区、热点面积和跨期对照另行验收。
 
+### B 轮 · 正式工作台与空间配准
+
+- [采集](backend/inspection.py)按 Web Mercator 像素裁出提交边界。统一先行后列，从西北向东编号。缺格保留原下标，数据缺失用空值，合法 0 分参与统计。旧格式 `3*5` 也表示 3 行 5 列。
+- [地形分析](frontend/src/components/dashboard/MapAnalysis.vue)先锁定请求，再按快照核对[矩阵、格心、角点和路线](frontend/src/components/dashboard/terrainGrid.ts)。浏览器从原分值绘制连续、原始和等值线视图。原图、热图、格网、路线分层。放大和底图对照不重新判读。模型会话只在匹配时用于地图分析。
+- [巡查编排](frontend/src/components/dashboard/InspectionWorkspace.vue)保留 v1 格心与 v2 设施坐标。按选中方案显示访问顺序和顺延点，展开 48px 摘要可比较策略。地形路径仍以格为单位，设施路径按球面米距和速度计算。
+- [杭州验证](docs/round-b/README.md)覆盖软件配准和工作台布局。线上影像来源、模型精度和真实通行性没有据此验收。C 轮再处理证据和判读质量，C+ 轮再接入真正的局部采集与子格分析。
+
 ### 让一次操作只触发必要的计算
 
 | 用户变更 | 需要更新 | 必须保留 |
@@ -241,8 +250,8 @@ A+ 的独立子格数值只用于说明交互。正式版按「快照 ID、父�
 
 | 数据对象 | 至少需要保存的内容 | 主要改造位置 |
 |---|---|---|
-| 选区快照 | 快照 ID、账户、边界、投影、影像及时间来源、网格版本、各格边界与有效范围 | [inspection.py](backend/inspection.py)、[api.py](backend/api.py#L1216)、[MapSelector.vue](frontend/src/components/dashboard/MapSelector.vue#L199) |
-| 逐格分析 | 快照与格号、输入摘要、模型与提示词版本、证据、异常状态、DEM 来源、评分贡献和修订记录 | [agent.py](backend/agent.py#L202)、[assess.py](backend/assess.py#L141)、[MapResultPanel.vue](frontend/src/components/dashboard/MapResultPanel.vue) |
+| 选区快照 | 快照 ID、账户、边界、投影、影像及时间来源、网格版本、各格边界与有效范围 | [inspection.py](backend/inspection.py)、[api.py](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/api.py#L1216)、[MapSelector.vue](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/frontend/src/components/dashboard/MapSelector.vue#L199) |
+| 逐格分析 | 快照与格号、输入摘要、模型与提示词版本、证据、异常状态、DEM 来源、评分贡献和修订记录 | [agent.py](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/agent.py#L202)、[assess.py](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/assess.py#L141)、[MapResultPanel.vue](frontend/src/components/dashboard/MapResultPanel.vue) |
 | 候选和任务点 | 候选 ID、区域成员、来源、设施或临时点引用、坐标、事项、期限、人工决定、必查标志及停留时间 | [facilities.ts](frontend/src/components/dashboard/facilities.ts)、[FacilityPicker.vue](frontend/src/components/dashboard/FacilityPicker.vue)、[InspectionWorkspace.vue](frontend/src/components/dashboard/InspectionWorkspace.vue) |
 | 规划与执行 | 输入版本、目标、预算、代价模型、实际选中序列、逐段估时、返程和顺延原因。回填、实际时间及预约另存 | [path.py](backend/path.py)、[inspectionPlan.ts](frontend/src/components/dashboard/inspectionPlan.ts)、[inspection_history.py](backend/inspection_history.py)、[History.vue](frontend/src/components/dashboard/History.vue) |
 
@@ -253,26 +262,26 @@ A+ 的独立子格数值只用于说明交互。正式版按「快照 ID、父�
 3. v1 保留格心，v2 保留本人设施坐标和旧策略。第一阶段把确认的已登记设施转成 v2 草稿，不把格号当设施 ID。引入临时点、每点耗时和新策略时增加 v3 记录及服务端校验，任务保存实际方案，不能靠打开时再随机求解。新策略由后端产出权威结果，前端即时试算须使用同一口径，避免出现两套答案。
 4. 保存时的计划、后来的结果和当前到期清单可并排查看。回填保留版本冲突处理。跨任务以账户和 F 编号组织档案，异常事项有独立 ID。一处设施有两项未结问题时，到访一次可处理多项，完成其中一项不会关闭另一项。临时点转为设施后保留原引用。
 
-**多用户接入前优先处理。** [旧模型选择](backend/api.py#L119)在会话不匹配时可能回退到其他分析器，[旧历史查询](backend/api.py#L927)仍依赖传入的用户 ID。所有任务、产物和缓存按账户校验归属。账户失效要求重新登录，模型会话失效提示重连。原始密钥不写进快照、报告和演示样例。
+**多用户接入前优先处理。** [旧模型选择](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/api.py#L119)在会话不匹配时可能回退到其他分析器，[旧历史查询](https://github.com/SW0rds233/TerraiNav/blob/42ed07f8b391786c40a5ca65a29cec738621a4b0/backend/api.py#L927)仍依赖传入的用户 ID。所有任务、产物和缓存按账户校验归属。账户失效要求重新登录，模型会话失效提示重连。原始密钥不写进快照、报告和演示样例。
 
 ## 7. 合并后的实施顺序
 
-下表是建议的统一排期。旧方案中的五轮前端事项已按依赖拆入各轮，工期不再与旧表相加。沿用此前约定，每轮只验收对应范围，提交检查报告并等待确认，确认后再提交、推送和进入下一轮。
+下表是建议的统一排期。旧方案中的五轮前端事项已按依赖拆入各轮，工期不再与旧表相加。每轮只验收对应范围。A+ 已获确认，B 轮按本次授权提交、推送并建立 PR。等待确认后才能开始 C 轮。后续轮次仍按逐轮报告和确认执行。
 
 | 轮次 | 可交付结果 | 对应原计划 | 最小验收 |
 |---|---|---|---|
-| 准备 | 先核对现有未提交的设施库版本，冻结两类杭州样例，明确哪些为展示数据 | 上一轮设施复用 | 同格两设施、换网格保留身份、旧版回放有独立记录。新方案不覆盖待确认改动。 |
+| 准备 | 已将设施库作为独立前置提交纳入 PR，冻结两类杭州样例，明确哪些为展示数据 | 上一轮设施复用 | 同格两设施、换网格保留身份、旧版回放有独立记录。保留设施复用和回填。 |
 | A · 先看前端 | 扩展第二版 Demo，展示从格子到候选、必查切换和预算差异。保留原 Logo 和现有固定布局 | 前端 1、2 的交互预览 | 1366×768、1440×829 能查看详情和折叠对照。示例、真实结果清楚区分。 |
 | A+ · 连续热图和局部详查 | 离线展示三种视图、双色带、分块放大、图层对照、模拟细分和返回全局 | 本次前端增量 | 格 08 单纯放大仍是原值。细分可核对原始子格，切视图不改分，返回可见局部结果。无后端请求 |
 | B · 修正空间关系 | 统一行列、裁切、朝向、固定边界和缺失格。正式工作台移入新外壳，接入独立网格与路线图层 | 前端 2、4 的地图部分 | 非整瓦片 3×5，西北和东南不对称标记，拖图后位置不变。整行失败仍保留 15 格。 |
-| C · 可解释地形分析 | 统一地物字典、DEM 来源、拒判和补算。接入真实格面、连续趋势、等值线、质量层与证据抽屉 | 前端 4 的模型设置和结果面板 | 逐格能追到依据。有效零分、未知、缺图分别显示。只改预算时模型调用增量为 0。 |
+| C · 可解释地形分析 | 统一地物字典、DEM 来源、拒判和补算。在 B 轮格面、连续趋势和等值线基础上增加质量层与证据抽屉 | 前端 4 的模型设置和结果面板 | 逐格能追到依据。有效零分、未知、缺图分别显示。只改预算时模型调用增量为 0。 |
 | C+ · 局部精细分析 | 在固定父格内按需重新采集、判读并合并子格，复用缓存，保存来源和版本 | A+ 的真实分析 | 子格覆盖不重不漏。低分辨率、局部失败、取消均有反馈，父子不重复计数。仅改变视野时新增模型请求为 0 |
 | D · 打通两种模式 | 审阅候选、关联 F 编号、重划预览、原计划与当前复查分开。优先支持 v2，补齐隔离与权限 | 前端 3、4 和部分历史功能 | 选中同格两设施之一，转任务后身份不串。无有效证据时不强行出热点。另一账户不可读取任务或沿用模型会话。 |
 | E · 限时规划 | v3 临时点和每点耗时，必查、全访、限时选点、预算试算、保存实际路线和策略差异 | 前端 1 的正式版与后端算法 | 杭州五点表可复算。覆盖和用时分别比较，超预算不被标成可行，旧记录可回放。 |
 | F · 复查与交付 | 设施档案、异常编号、今日队列、回填冲突、投影和历史降级、帮助及报告导出 | 前端 5 与系统扩展 | 同一设施两条来源只安排一次到访，关闭一项后另一项仍可追踪。外部地图不可用时能回看本地已有快照。 |
 | G · 有数据后深化 | 分层抽查、细分预算、跨期变化、路网耗时、估时误差分析 | 后续研究 | 单独做对照，一次只改变一个主要因素，数据不支持的能力保留为实验项。 |
 
-**建议的取舍。** A+ 轮预览待评审，原设施库改动仍单独待确认。下一轮先修 B 的空间关系，不能用静态预览替代空间验收。B、C、C+、D 通过后，已有从地图线索到保存任务的完整主线。E 是最适合做量化展示的算法增量。F 补齐日常复用。若时间有限，优先保证 B–E 与现有回填可连用，延后 3D、多机协同、大规模训练和完整主题切换。
+**建议的取舍。** A+ 已确认，B 轮空间关系与正式工作台待评审。下一轮的重点是将每格分值追溯到有效证据。B、C、C+、D 通过后，已有从地图线索到保存任务的完整主线。E 是最适合做量化展示的算法增量。F 补齐日常复用。若时间有限，优先保证 B–E 与现有回填可连用，延后 3D、多机协同、大规模训练和完整主题切换。
 
 ## 8. 如何证明升级有用
 
@@ -296,4 +305,4 @@ A+ 的独立子格数值只用于说明交互。正式版按「快照 ID、父�
 | 80–140 秒 | 明确切换到五点格心基准，先用 58 分钟，再锁定 15 号并增加到 63 分钟 | 为什么覆盖从四处变一处，又如何恢复到四处？ |
 | 140–180 秒 | 回到设施任务，回填需复查，从今日清单定位，再对照保存时计划 | 这次发现如何影响下一次巡查？ |
 
-这些步骤是目标版本的展示脚本。A 与 A+ 轮提供前三段的离线设计预览，其中原图用底图局部代替，判读与补算是预置样例。第四段的历史与回填仍待正式接入。见[评审路径、预览图和检查范围](demo/README.md)。
+这些步骤是目标版本的展示脚本。A 与 A+ 轮提供前三段的离线设计预览，其中原图用底图局部代替，判读与补算是预置样例。B 轮保留巡查历史与结果回填，跨模式带入仍属 D 轮。见[评审路径、预览图和检查范围](demo/README.md)。

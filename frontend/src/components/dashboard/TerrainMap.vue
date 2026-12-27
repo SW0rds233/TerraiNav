@@ -1,0 +1,126 @@
+<template>
+  <MapSelector ref="selector" :tile-source="tileSource" :region="region" @update:bounds="emit('bounds', $event)" />
+  <div v-if="compare && heat" class="tn-divider" :style="{ left: split + '%' }">
+    <span>底图</span><span>热图</span>
+    <input type="range" min="1" max="99" v-model.number="split" aria-label="底图与热图分界线"
+      :style="{ width: mapWidth + 'px', left: -split * mapWidth / 100 + 'px' }" />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, onMounted, onBeforeUnmount, shallowRef, watchEffect } from 'vue'
+import L from 'leaflet'
+import MapSelector from './MapSelector.vue'
+import { badge, extent, gridCell, routeLine } from './mapLayers'
+import { routeCells, type TerrainCell, type TerrainResult, type Viewport } from './terrainGrid'
+import { surfaceImage, type Palette, type Surface } from './terrainSurface'
+import type { Bounds } from './facilities'
+
+const props = defineProps<{
+  tileSource: string
+  region?: Bounds
+  result: TerrainResult | null
+  original: string
+  cells: TerrainCell[]
+  start: number
+  selected?: number
+  mode: Surface
+  palette: Palette
+  grid: boolean
+  heat: boolean
+  path: boolean
+  opacity: number
+  pathOpacity: number
+  compare: boolean
+  contour: { url: string; bounds: Bounds } | null
+  contourOpacity: number
+}>()
+const emit = defineEmits<{ bounds: [value: Viewport]; select: [cell: TerrainCell] }>()
+const selector = ref<InstanceType<typeof MapSelector> | null>(null)
+const map = shallowRef<L.Map>()
+const split = ref(50), mapWidth = ref(0)
+const image = computed(() => props.result ?
+  surfaceImage(props.result.threat_matrix, props.mode, props.palette, props.result.image_size) : '')
+const overlay = shallowRef<L.ImageOverlay>()
+
+function updateDivider() {
+  const m = map.value, layer = overlay.value, b = props.result?.bounds
+  if (!m || !b || !layer) return
+  const el = layer.getElement()
+  if (!el) return
+  mapWidth.value = m.getSize().x
+  const left = m.latLngToContainerPoint([b.north, b.west]).x
+  const offset = Math.max(0, mapWidth.value * split.value / 100 - left)
+  el.style.clipPath = props.compare ? 'inset(0 0 0 ' + offset + 'px)' : ''
+}
+onMounted(() => {
+  map.value = selector.value?.getMap()
+  map.value?.on('move resize zoomend', updateDivider)
+})
+onBeforeUnmount(() => { map.value?.off('move resize zoomend', updateDivider) })
+
+function fit(bounds: Bounds) { selector.value?.fit(bounds) }
+function focus(cell: TerrainCell) {
+  selector.value?.fit({ north: cell.nw[0], west: cell.nw[1], south: cell.se[0], east: cell.se[1] }, 42)
+}
+defineExpose({ fit, focus })
+
+watchEffect(cleanup => {
+  const m = map.value
+  if (!m || !props.result || !props.original) return
+  const layer = L.imageOverlay(props.original, extent(props.result.bounds)).addTo(m)
+  cleanup(() => layer.remove())
+})
+watchEffect(cleanup => {
+  const m = map.value
+  if (!m || !props.contour) return
+  const layer = L.imageOverlay(props.contour.url, extent(props.contour.bounds), {
+    zIndex: 3, opacity: props.contourOpacity / 100,
+  }).addTo(m)
+  cleanup(() => layer.remove())
+})
+watchEffect(cleanup => {
+  if (!map.value || !props.result || !props.heat) return
+  const layer = L.imageOverlay(image.value, extent(props.result.bounds), { zIndex: 2 }).addTo(map.value)
+  overlay.value = layer
+  cleanup(() => { layer.remove(); overlay.value = undefined })
+})
+watchEffect(() => { overlay.value?.setOpacity(props.opacity / 100); updateDivider() })
+
+watchEffect(cleanup => {
+  const m = map.value
+  if (!m) return
+  const group = L.layerGroup().addTo(m)
+  cleanup(() => group.remove())
+  const keys = new Set(props.result?.patrol_points.map(p => p.cell_id))
+  for (const cell of props.cells) {
+    const active = cell.id === props.selected
+    const choose = () => emit('select', cell)
+    const rect = gridCell(group, cell, props.grid, active, false, choose)
+    const title = document.createElement('span')
+    const code = '格 ' + String(cell.id).padStart(2, '0')
+    title.textContent = code + (cell.missing ? ' · ' + cell.missing :
+      cell.score != null ? ' · ' + cell.score.toFixed(1) + ' 分' : ' · 设为起点')
+    rect.bindTooltip(title, { sticky: true, direction: 'top' })
+    if (cell.missing) continue
+    if (!props.result) {
+      if (props.start === cell.id) badge(group, cell.center, '起 ' + cell.id, 'origin', choose)
+      else if (props.grid && props.cells.length <= 60) badge(group, cell.center, String(cell.id), 'index')
+      continue
+    }
+    const score = cell.score?.toFixed(1).replace(/\.0$/, '') ?? '—'
+    const start = props.start === cell.id
+    if (active) badge(group, cell.center, code + '  |  ' + score, 'active', choose)
+    else if (start) badge(group, cell.center, '起 ' + score, 'origin', choose)
+    else if (keys.has(cell.id) || (props.mode === 'raw' && props.cells.length <= 100)) {
+      badge(group, cell.center, score, keys.has(cell.id) ? 'hot' : 'index', choose)
+    }
+  }
+})
+watchEffect(cleanup => {
+  if (!map.value || !props.result || !props.path) return
+  const group = L.layerGroup().addTo(map.value)
+  routeLine(group, routeCells(props.result).map(c => c.center), '#66ffea', false, props.pathOpacity / 100)
+  cleanup(() => group.remove())
+})
+</script>

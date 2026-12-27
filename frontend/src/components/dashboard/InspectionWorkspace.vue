@@ -1,34 +1,151 @@
 <template>
-  <section class="workspace" @keydown.esc="handleEscape">
-    <form v-if="!locked" class="toolbar" @submit.prevent="capture(false)">
-      <label>行 <input type="number" v-model.number="rows" min="1" max="24" required></label>
-      <label>列 <input type="number" v-model.number="cols" min="1" max="24" required></label>
-      <label><input type="checkbox" v-model="classify"> 地表识别（使用已连接模型）</label>
-      <button :disabled="busy || !bounds">{{ busy ? '正在获取选区…' : '固定当前视野并分析' }}</button>
-      <button v-if="data && (rows !== data.rows || cols !== data.cols)" type="button" :disabled="busy || !bounds"
-        @click="capture(true)">重新划分原选区</button>
-      <router-link to="/dashboard/terrain-analysis">原版分析与模型配置</router-link>
-    </form>
-    <div v-if="locked" class="toolbar">
-      <strong>{{ taskName }} · 历史记录</strong>
-      <router-link v-if="data" :to="{ name: 'map-analysis', query: { copy: runId } }">复制并调整</router-link>
-      <router-link to="/dashboard/history">返回历史记录</router-link>
-    </div>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <div v-if="!locked" class="map-tools" role="group" aria-label="地图操作">
-      <button v-for="mode in mapTools" :key="mode.value" type="button"
-        :aria-pressed="tool === mode.value" :disabled="!data || busy"
-        @click="chooseTool(mode.value)">{{ mode.label }}</button>
-      <span class="mode-hint" role="status">{{ data ? toolHint : '固定当前视野后可操作网格。' }}</span>
-    </div>
-    <div class="map-workbench">
-      <div class="map">
-        <InspectionMap ref="selector" :snapshot="data" :start="start?.id ?? null"
-          :selected-cells="selectedCells" :due-cells="dueCells" :facilities="visibleFacilities"
-          :selected="ids" :due="reviewPoints" :routes="routes"
-          @bounds="bounds = $event" @cell="select" @facility="selectMarker" />
+  <WorkbenchShell ref="shell" v-model:expanded="expanded" toggle="策略对比" panel-label="巡查任务" @keydown.esc.capture="handleEscape">
+    <template #title>
+      <strong v-if="locked" :title="taskName">{{ taskName }}</strong>
+      <input v-else v-model.trim="taskName" aria-label="任务名称" maxlength="200" placeholder="输入任务名称" />
+    </template>
+    <template #actions>
+      <span class="tn-status">{{ locked ? '历史记录' : busy ? '正在处理' : data ? '已固定选区' : '选区预览' }}</span>
+      <router-link v-if="locked" class="tn-primary" :to="{ name: 'map-analysis', query: { copy: runId } }">
+        <DeskIcon name="plus" />复制并调整
+      </router-link>
+      <button v-else class="tn-primary" :disabled="!taskName || !start || !validParams || !ids.length || busy" @click="save">
+        <DeskIcon name="save" />保存任务
+      </button>
+    </template>
+    <template #rail>
+      <button v-if="!locked" :aria-pressed="configuring" @click="configure"><DeskIcon name="area" />选区</button>
+      <button v-if="version === 2" :disabled="!data || busy" :aria-pressed="!!picker" @click="showLibrary">
+        <DeskIcon name="pin" />设施库
+      </button>
+      <button :aria-pressed="expanded" @click="expanded = !expanded"><DeskIcon name="timer" />策略</button>
+    </template>
+
+    <template #map>
+      <InspectionMap ref="selector" :snapshot="data" :viewport="pendingBounds ?? bounds" :rows="rows" :cols="cols"
+        :grid="grid" :imagery="imagery" :start="start?.id ?? null" :active="activePoint" :legacy="version === 1"
+        :selected-cells="selectedCells" :due-cells="dueCells" :facilities="visibleFacilities"
+        :selected="ids" :due="reviewPoints" :visits="visits" :deferred="deferred" :routes="routes"
+        @bounds="bounds = $event" @cell="select" @facility="selectMarker" />
+      <div v-if="data && !locked" class="tn-float tn-tools" role="group" aria-label="地图操作">
+        <button v-for="mode in mapTools" :key="mode.value" :aria-pressed="tool === mode.value"
+          :disabled="busy" :title="mode.hint" @click="chooseTool(mode.value)">{{ mode.label }}</button>
       </div>
-      <aside class="point-sheet" :aria-label="picker ? '设施选择' : activeInfo ? '检查点详情' : '检查点列表'">
+      <div v-else class="tn-float tn-tools"><DeskIcon name="grid" />{{ rows }} 行 × {{ cols }} 列</div>
+      <div class="tn-map-actions">
+        <button v-if="data" class="tn-float" @click="selector?.fit(data.bounds)"><DeskIcon name="focus" />选区</button>
+        <LayerPicker>
+          <label><input type="checkbox" v-model="grid" />分块网格</label>
+          <label><input type="checkbox" v-model="imagery" :disabled="!data" />快照影像</label>
+          <label><input type="checkbox" v-model="showRoute" />巡查路线</label>
+          <label><input type="checkbox" v-model="both" :disabled="!showRoute" />叠加两条路线</label>
+        </LayerPicker>
+      </div>
+      <div class="tn-float tn-legend">
+        <template v-if="data">
+          <span><i class="tn-dot white"></i>起点 {{ start?.id ?? '待选' }}</span>
+          <span v-if="showRoute"><i class="tn-dot"></i>{{ both ? '例行巡查' : current?.name }}</span>
+          <span v-if="both && showRoute" class="tn-amber">┄ 到期复查</span>
+          <span v-if="deferred.length" class="tn-amber">顺延 {{ deferred.length }}</span>
+          <span v-if="available.length < data.cells.length">缺失 {{ data.cells.length - available.length }}</span>
+        </template>
+        <template v-else><DeskIcon name="area" />{{ busy ? '正在获取固定选区' : '拖动和缩放地图确定选区' }}</template>
+      </div>
+    </template>
+
+    <template #summary>
+      <DeskIcon name="route" />
+      <strong>{{ current?.review ? reviewLabel : '例行巡查' }}</strong>
+      <template v-if="current?.result && ids.length">
+        <span>覆盖 {{ visits.length }}/{{ current.review ? reviewPoints.length : ids.length }}</span>
+        <span>{{ current.result.minutes.toFixed(1) }} min</span>
+        <span class="tn-amber" v-if="deferred.length">顺延 {{ deferred.length }} 处</span>
+      </template>
+      <span v-else>{{ !data ? '待固定选区' : !start ? '待设置起点' : !ids.length ? '待添加检查点' : '请检查速度和时限' }}</span>
+    </template>
+    <template #fold>
+      <div class="tn-fold-body">
+        <div class="tn-line">
+          <strong>到期复查 · 策略对比</strong>
+          <span class="tn-muted">每处 1 min · 含返程</span>
+        </div>
+        <div class="tn-pair">
+          <label>速度 km/h<input type="number" v-model.number="speed" min="0.1" step="0.1" :disabled="locked" /></label>
+          <label>时限 min<input type="number" v-model.number="budget" min="1" :disabled="locked" /></label>
+        </div>
+        <p v-if="!validParams" class="tn-amber">请填写大于零的速度和时限。</p>
+        <template v-else-if="comparisons">
+          <button class="tn-strategy" v-for="item in comparisons" :key="item.order"
+            :aria-pressed="reviewOrder === item.order" :disabled="locked && item.order !== reviewOrder"
+            @click="reviewOrder = item.order; routine = false">
+            <span>{{ item.label }}</span><span>覆盖 {{ item.result.visited.length }}/{{ reviewPoints.length }}</span>
+            <span>{{ item.result.distance.toFixed(0) }} m</span><span>{{ item.result.minutes.toFixed(1) }} min</span>
+            <span class="tn-amber">顺延 {{ item.result.deferred.length }} 处</span>
+          </button>
+        </template>
+        <p v-else class="tn-muted">设置起点并标记到期检查点后可对比方案。</p>
+      </div>
+    </template>
+
+    <header class="tn-section">
+      <div class="tn-line">
+        <h2>{{ configuring ? '巡查选区' : version === 2 ? '设施清单' : '检查点清单' }}</h2>
+        <button v-if="data && configuring" @click="configuring = false">返回清单</button>
+        <button v-else-if="data && version === 2" @click="showLibrary">选区设施 {{ visibleFacilities.length }}</button>
+      </div>
+      <p v-if="data" class="tn-muted">{{ data.rows }} 行 × {{ data.cols }} 列 · 可用 {{ available.length }}/{{ data.cells.length }} 格 ·
+        {{ capturedClassification ? '地表识别' : '卫星影像' }}</p>
+    </header>
+    <p v-if="error" class="tn-error" role="alert">{{ error }}</p>
+    <div class="tn-scroll">
+      <form v-if="configuring" class="tn-section tn-stack" @submit.prevent="capture(false)">
+        <p>调整地图视野后固定范围，后续缩放不会移动检查点。</p>
+        <div class="tn-pair">
+          <label>行<input type="number" v-model.number="rows" min="1" max="24" required :disabled="busy" /></label>
+          <label>列<input type="number" v-model.number="cols" min="1" max="24" required :disabled="busy" /></label>
+        </div>
+        <label><input type="checkbox" v-model="classify" :disabled="busy" />地表识别（使用已连接模型）</label>
+        <router-link v-if="classify" to="/dashboard/terrain-analysis">前往地形分析配置模型 →</router-link>
+        <button class="tn-primary" :disabled="busy || !bounds">{{ busy ? '正在获取选区…' : '固定当前视野' }}</button>
+        <button v-if="data && (rows !== data.rows || cols !== data.cols)" type="button" class="tn-outline"
+          :disabled="busy || !bounds" @click="capture(true)">重新划分原选区</button>
+        <p class="tn-muted" v-if="data">{{ version === 2 ? '保留新范围内可用的原设施，移除范围外与缺失格内的检查点。' : '重新取图将切换到设施模式，清空旧格心检查点。' }}</p>
+        <div v-if="bounds" class="tn-coords">
+          <span>西北　{{ bounds.north.toFixed(6) }}, {{ bounds.west.toFixed(6) }}</span>
+          <span>东南　{{ bounds.south.toFixed(6) }}, {{ bounds.east.toFixed(6) }}</span>
+        </div>
+      </form>
+      <template v-else-if="data">
+        <div class="tn-section tn-stack">
+          <div class="tn-segments">
+            <button :aria-pressed="!current?.review" @click="routine = true">例行巡查 {{ ids.length }}</button>
+            <button :aria-pressed="!!current?.review" @click="routine = false" :disabled="!reviewPoints.length">到期复查 {{ reviewPoints.length }}</button>
+          </div>
+          <div class="tn-line"><strong>{{ start ? '起点 · 格 ' + start.id : '起点待选' }}</strong>
+            <button @click="expanded = true">{{ speed }} km/h · {{ budget }} min</button>
+          </div>
+          <p v-if="!locked" class="tn-muted">{{ toolHint }}</p>
+          <p v-else class="tn-muted">查看检查点可回填结果。到期清单随复查日期更新。</p>
+        </div>
+        <ul ref="pointList" class="tn-list">
+          <li v-for="id in displayIds" :key="id">
+            <button :data-point="id" :disabled="busy || savingResult" :aria-pressed="activePoint === id"
+              :aria-label="'查看' + pointLabel(id) + (version === 2 ? ' F-' + id : '')" @click="inspect(id)">
+              <span class="tn-order" :class="{ later: deferred.includes(id) }">{{ visits.includes(id) ? visits.indexOf(id) + 1 : deferred.includes(id) ? '延' : '·' }}</span>
+              <span class="tn-identity">
+                <strong>{{ pointInfo[id]?.name || (version === 2 ? '设施 F-' + id : '检查点 ' + id) }}</strong>
+                <small>{{ version === 2 ? 'F-' + id + ' · ' : '' }}格 {{ gridOf(id) }} {{ results[id]?.status || '' }}</small>
+              </span>
+              <small :class="{ 'tn-amber': deferred.includes(id) }">{{ deferred.includes(id) ? '时限顺延' : reviewPoints.includes(id) ? '到期' : '例行' }}</small>
+            </button>
+          </li>
+        </ul>
+        <p class="tn-section tn-muted" v-if="!ids.length">{{ version === 2 ? '从设施库复用已有设施，或在地图上点击位置登记。' : '点击格子加入检查点。' }}</p>
+      </template>
+      <p class="tn-section tn-muted" v-else-if="busy">正在恢复任务…</p>
+    </div>
+
+    <div class="tn-drawer" v-show="picker || activeInfo">
         <FacilityPicker v-if="picker" :facilities="pickerFacilities" :selected-ids="ids"
           :cell-id="picker.cell" :position="picker.position" :readonly="locked" :busy="busy"
           :error="pickerError" @create="registerFacility" @add="addFacility" @view="openDetails"
@@ -56,74 +173,19 @@
           <button type="button" class="remove" @click="removePoint(activePoint)">从本次任务移除</button>
           <small>保存任务后可回填巡查结果。</small>
         </template>
-        <template v-if="!activeInfo && !picker">
-          <header><h3>{{ version === 2 ? '本次任务设施' : '检查点列表' }}</h3><span>{{ ids.length }} 处</span></header>
-          <button v-if="data && version === 2 && !locked" type="button" class="library-action" :disabled="busy" @click="showLibrary">打开选区设施库</button>
-          <p v-if="!ids.length" class="empty-points">{{ version === 2 ? '从设施库选取已有设施，或点击地图登记设施。' : '添加检查点后，可在这里查看名称与事项。' }}</p>
-          <ul v-else ref="pointList" class="point-list">
-            <li v-for="id in ids" :key="id">
-              <button type="button" :data-point="id" :disabled="busy || savingResult"
-                :aria-label="'查看' + pointLabel(id) + (version === 2 ? ' F-' + id : '')" @click="openDetails(id)">
-                <span>{{ pointLabel(id) }}<small v-if="version === 2" class="identity-code">F-{{ id }}</small></span><small v-if="reviewPoints.includes(id)">到期</small>
-              </button>
-            </li>
-          </ul>
-        </template>
-      </aside>
     </div>
-    <template v-if="data">
-      <p>固定选区 {{ data.rows }} × {{ data.cols }} 格，数据可用 {{ available.length }}/{{ data.cells.length }}，
-        高程有效 {{ data.cells.filter(c => c.elevation_m !== null).length }}/{{ data.cells.length }}。
-        灰色格表示缺失，可点击查看原因。<template v-if="!locked">{{ version === 2 ? '重新固定视野时保留仍在可用格内的已选设施。' : '此副本使用原格心检查点。重新固定选区后，需要从设施库重新选择。' }}</template></p>
-      <div class="toolbar">
-        <label>巡查速度（km/h）<input type="number" v-model.number="speed" min="0.1" step="0.1" :disabled="locked"></label>
+    <footer v-if="data" class="tn-section tn-stack">
+      <p v-if="feedback" role="status" class="tn-muted">{{ feedback }}</p>
+      <div class="tn-line" v-if="current?.result && ids.length">
+        <strong>{{ current.result.distance.toFixed(0) }} m · {{ current.result.minutes.toFixed(1) }} min</strong>
+        <button @click="expanded = !expanded">策略对比 <DeskIcon name="up" /></button>
       </div>
-      <p v-if="feedback" role="status">{{ feedback }}</p>
-      <p>共同起点 {{ start?.id ?? '待选择' }} · 检查点顺序 {{ ids.map(pointLabel).join(' → ') || '待选择' }}</p>
-      <p class="due-points">本任务复查清单 · {{ reviewPoints.map(pointLabel).join('、') || '暂无到期点' }}</p>
-      <p v-if="!validParams" role="alert">请输入大于零的速度和复查时限。</p>
-      <div v-if="plans.length" class="plans">
-        <article v-for="p in plans" :key="p.name" :style="{ borderColor: p.color }">
-          <h3>{{ p.name }}</h3>
-          <p>{{ p.description }}</p>
-          <label v-if="p.review" class="budget">复查时限（分钟）
-            <input type="number" v-model.number="budget" min="1" :disabled="locked" />
-          </label>
-          <template v-if="p.review && comparisons">
-            <table class="comparison">
-              <caption>同一时限下的复查方案</caption>
-              <thead><tr><th>访问策略</th><th>计划覆盖</th><th>往返里程</th><th>预计用时</th></tr></thead>
-              <tbody><tr v-for="entry in comparisons" :key="entry.order">
-                <th scope="row">{{ entry.label }}</th>
-                <td>{{ entry.result.visited.length }}/{{ reviewPoints.length }}</td>
-                <td>{{ (entry.result.distance / 1000).toFixed(3) }} km</td>
-                <td>{{ entry.result.minutes.toFixed(1) }} 分钟</td>
-              </tr></tbody>
-            </table>
-            <label>复查路线策略
-              <select v-model="reviewOrder" :disabled="locked">
-                <option v-for="entry in comparisons" :key="entry.order" :value="entry.order">{{ entry.label }}</option>
-              </select>
-            </label>
-          </template>
-          <template v-if="p.result">
-            <dl class="metrics">
-              <div><dt>预计用时</dt><dd>{{ p.result.minutes.toFixed(1) }} 分钟</dd></div>
-              <div><dt>往返里程</dt><dd>{{ (p.result.distance / 1000).toFixed(3) }} km</dd></div>
-            </dl>
-            <p>计划覆盖 {{ p.result.visited.length }}/{{ p.result.visited.length + p.result.deferred.length }} 点</p>
-            <p>访问顺序 {{ p.result.visited.map(c => pointLabel(c.id)).join(' → ') || '无' }}</p>
-            <p v-if="p.result.deferred.length">超时顺延 {{ p.result.deferred.map(c => pointLabel(c.id)).join('、') }}</p>
-          </template>
-        </article>
-      </div>
-      <small>里程按{{ version === 2 ? '设施坐标' : '格心坐标' }}估算，包含返回起点。每点停留 1 分钟。</small>
-      <form v-if="!locked" class="toolbar" @submit.prevent="save">
-        <label>任务名称 <input v-model.trim="taskName" required maxlength="200" /></label>
-        <button :disabled="busy || !start || !ids.length || !validParams">保存到历史记录</button>
-      </form>
-    </template>
-  </section>
+      <router-link v-if="locked" class="tn-outline" to="/dashboard/history">返回历史记录</router-link>
+      <button v-else-if="!configuring && version === 2" class="tn-outline" :disabled="busy" @click="showLibrary">
+        <DeskIcon name="plus" />从设施库添加
+      </button>
+    </footer>
+  </WorkbenchShell>
 </template>
 
 <script setup lang="ts">
@@ -133,6 +195,9 @@ import { runs, requestError } from './inspectionHistory'
 import PointResultForm from './PointResultForm.vue'
 import { useInspectionDay, type PointResult } from './inspectionResults'
 import axios from 'axios'
+import WorkbenchShell from './WorkbenchShell.vue'
+import DeskIcon from './DeskIcon.vue'
+import LayerPicker from './LayerPicker.vue'
 import InspectionMap from './InspectionMap.vue'
 import FacilityPicker from './FacilityPicker.vue'
 import { containingCell, facilityStop, locateFacilities, type Facility, type Bounds, type Snapshot, type LocatedFacility } from './facilities'
@@ -150,10 +215,24 @@ const route = useRoute(), router = useRouter()
 const runId = String(route.query.run || route.query.copy || '')
 const locked = Boolean(route.query.run)
 const taskName = ref('双任务巡查')
+const shell = ref<InstanceType<typeof WorkbenchShell> | null>(null)
+const expanded = ref(false), configuring = ref(!runId), routine = ref(false)
+const grid = ref(true), showRoute = ref(true), both = ref(false), imagery = ref(true)
+const pendingBounds = ref<Bounds | null>(null)
+function configure() {
+  configuring.value = true
+  picker.value = null
+  activePoint.value = null
+  shell.value?.showPanel()
+}
+function inspect(id: number) {
+  openDetails(id)
+  selector.value?.focus(stopOf(id).center)
+}
 let saveId = crypto.randomUUID()
 const selector = ref<InstanceType<typeof InspectionMap> | null>(null)
 const bounds = ref<(Bounds & { zoom: number }) | null>(null)
-const rows = ref(4), cols = ref(4), speed = ref(4), budget = ref(20)
+const rows = ref(3), cols = ref(5), speed = ref(4), budget = ref(20)
 const classify = ref(false), busy = ref(false), error = ref(''), feedback = ref('')
 const data = shallowRef<Snapshot | null>(null)
 const version = ref<1 | 2>(2)
@@ -169,13 +248,15 @@ function stopOf(id: number) {
   return version.value === 1 ? data.value!.cells[id - 1]! : facilityStop(located.value.get(id)!.facility)
 }
 function showLibrary() {
+  configuring.value = false
+  shell.value?.showPanel()
   pickerError.value = ''
   activePoint.value = null
   picker.value = { cell: null, position: null }
 }
 const mapTools = [
   { value: 'start', label: '设置起点', hint: '点击可用格设置共同起点。' },
-  { value: 'point', label: '添加或查看检查点', hint: '点击空格添加检查点，点击已有点查看详情。' },
+  { value: 'point', label: '添加检查点', hint: '点击空格添加检查点，点击已有点查看详情。' },
   { value: 'due', label: '标记到期', hint: '点格子标记到期，再点取消；新格子会加入检查点。' },
 ] as const
 type MapTool = typeof mapTools[number]['value']
@@ -186,6 +267,7 @@ const toolHint = computed(() => {
   return mapTools.find(mode => mode.value === tool.value)?.hint
 })
 function chooseTool(mode: MapTool) {
+  configuring.value = false
   tool.value = mode
   activePoint.value = null
   picker.value = null
@@ -217,6 +299,8 @@ const activeInfo = computed(() => activePoint.value === null ? undefined : point
 const detailHeading = ref<HTMLElement | null>(null)
 const pointList = ref<HTMLUListElement | null>(null)
 function openDetails(id: number) {
+  configuring.value = false
+  shell.value?.showPanel()
   picker.value = null
   activePoint.value = id
   resultError.value = ''
@@ -264,16 +348,22 @@ const plans = computed(() => {
   if (!start.value || !data.value) return []
   const ordered = ids.value.map(stopOf)
   return [
-    { name: '例行巡查', description: '按录入顺序访问全部检查点', color: '#075e99', review: false,
+    { name: '例行巡查', description: '按录入顺序访问全部检查点', color: '#54ead6', review: false,
       result: validSpeed.value ? plan(start.value, ordered, speed.value) : null },
-    { name: '到期复查', description: '按所选策略，在时限内复查到期点', color: '#a74800', review: true,
+    { name: '到期复查', description: '按所选策略，在时限内复查到期点', color: both.value ? '#ffbc63' : '#54ead6', review: true,
       result: comparisons.value?.find(entry => entry.order === reviewOrder.value)?.result ?? null },
   ]
 })
 const selectedCells = computed(() => new Set(ids.value.map(gridOf).filter((n): n is number => n !== undefined)))
 const dueCells = computed(() => new Set(reviewPoints.value.map(gridOf).filter((n): n is number => n !== undefined)))
-const routes = computed(() => plans.value.flatMap(p => p.result?.visited.length
-  ? [{ route: p.result.route, color: p.color, review: p.review }] : []))
+const current = computed(() => plans.value[reviewPoints.value.length && !routine.value ? 1 : 0])
+const reviewLabel = computed(() => reviewChoices.find(c => c.order === reviewOrder.value)?.label)
+const visits = computed(() => current.value?.result?.visited.map(p => p.id) ?? [])
+const deferred = computed(() => current.value?.result?.deferred.map(p => p.id) ?? [])
+const displayIds = computed(() => [...new Set([...visits.value, ...deferred.value, ...ids.value])])
+const routes = computed(() => !showRoute.value ? [] : plans.value.flatMap(p =>
+  (both.value || p === current.value) && p.result?.visited.length
+    ? [{ route: p.result.route, color: p.color, review: p.review }] : []))
 let controller: AbortController | undefined
 onMounted(async () => {
   if (!runId) return
@@ -337,9 +427,14 @@ async function save() {
 }
 const capturedClassification = ref(false)
 async function capture(sameRegion: boolean) {
-  if (!bounds.value || busy.value) return
+  if (!bounds.value || busy.value || locked) return
+  if (![rows.value, cols.value].every(n => Number.isInteger(n) && n >= 1 && n <= 24)) {
+    error.value = '行列数须为 1 至 24 的整数。'
+    return
+  }
   const request = { ...bounds.value, rows: rows.value, cols: cols.value, classify: classify.value }
   if (sameRegion && data.value) Object.assign(request, data.value.bounds, { zoom: data.value.zoom ?? request.zoom })
+  pendingBounds.value = request
   busy.value = true
   error.value = ''
   controller = new AbortController()
@@ -370,10 +465,13 @@ async function capture(sameRegion: boolean) {
     tool.value = start.value ? 'point' : 'start'
     feedback.value = ''
     data.value = next
+    configuring.value = false
+    selector.value?.fit(next.bounds)
+    shell.value?.hidePanel()
     capturedClassification.value = request.classify
   } catch (err) {
     error.value = axios.isAxiosError(err) ? err.response?.data?.error || err.message : '获取选区失败'
-  } finally { busy.value = false }
+  } finally { busy.value = false; pendingBounds.value = null }
 }
 
 function addFacility(id: number) {
@@ -427,6 +525,8 @@ function select(cell: Cell, position: Position) {
   if (version.value === 2 && (locked || tool.value !== 'start')) {
     activePoint.value = null
     pickerError.value = ''
+    configuring.value = false
+    shell.value?.showPanel()
     picker.value = { cell: cell.id, position: locked ? null : position }
     return
   }
@@ -449,61 +549,3 @@ function select(cell: Cell, position: Position) {
 
 onBeforeUnmount(() => controller?.abort())
 </script>
-
-<style scoped>
-.workspace { display: grid; gap: .8rem; color: #19364a; }
-.toolbar, .plans { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem; }
-.toolbar label { display: flex; align-items: center; gap: .35rem; }
-input[type=number] { width: 4.5rem; }
-input, select, button { padding: .4rem; }
-button { cursor: pointer; }
-.map-tools { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
-.map-tools button, .close-detail {
-  color: #23465b; background: white; border: 1px solid #aebfc9; border-radius: .4rem;
-  padding: .45rem .8rem; font: inherit;
-}
-.map-tools button[aria-pressed=true] { background: #155478; border-color: #155478; color: white; font-weight: 600; }
-.map-tools button:disabled { opacity: .55; cursor: default; }
-.map-tools button:focus-visible, .point-sheet button:focus-visible { outline: 3px solid #167bab; outline-offset: 2px; }
-.mode-hint, .empty-points, .point-sheet header span { color: #4c6373; font-size: .9rem; }
-.mode-hint { margin-inline-start: .25rem; }
-.map-workbench {
-  display: grid; grid-template-columns: minmax(0, 1fr) clamp(14rem, 20vw, 18rem);
-  gap: .7rem; height: clamp(400px, 55vh, 640px);
-}
-.map { min-width: 0; overflow: hidden; border-radius: .6rem; }
-.point-sheet { min-width: 0; overflow: auto; overflow-wrap: anywhere; background: #f8fafc; border: 1px solid #cedae2; padding: 0 .85rem .85rem; border-radius: .6rem; }
-.point-sheet header { display: flex; justify-content: space-between; align-items: center; gap: .4rem;
-  position: sticky; top: 0; background: #f8fafc; padding: .5rem 0; z-index: 1; }
-.close-detail { flex-shrink: 0; padding: .2rem .5rem; font-size: .9rem; }
-.point-list { list-style: none; padding: 0; margin: 0; }
-.point-list button { display: flex; align-items: center; justify-content: space-between; gap: .4rem; width: 100%;
-  font: inherit; text-align: left; background: white; color: #19364a; border: 1px solid #cedae2; border-radius: .35rem;
-  padding: .45rem .6rem; margin-top: .25rem; }
-.point-list small { color: #874000; flex-shrink: 0; }
-.point-list .identity-code { display: block; margin-top: .15rem; color: #4c6373; font-variant-numeric: tabular-nums; }
-.library-action { width: 100%; margin-bottom: .4rem; border: 1px solid #9cbac0; border-radius: .35rem;
-  color: #15525b; background: white; font: inherit; }
-.point-sheet input, .point-sheet textarea { box-sizing: border-box; width: 100%; min-width: 0; }
-@media (max-width: 900px) {
-  .map-workbench { grid-template-columns: minmax(0, 1fr); height: auto; }
-  .map { height: 400px; }
-  .point-sheet { max-height: 20rem; }
-}
-.point-sheet h3, .point-sheet h4 { margin: .35rem 0; }
-.point-sheet label { display: grid; gap: .25rem; margin: .45rem 0; }
-.point-sheet textarea { resize: vertical; padding: .4rem; font: inherit; }
-.notes { white-space: pre-wrap; overflow-wrap: anywhere; }
-.remove { color: #873b28; }
-.plans { align-items: stretch; }
-.metrics { display: flex; flex-wrap: wrap; gap: 1.5rem; margin: .75rem 0; }
-.metrics dt { color: #476271; font-size: .85rem; }
-.metrics dd { font-weight: 650; margin: .2rem 0; }
-.budget { display: inline-flex; align-items: center; gap: .5rem; margin-top: .4rem; }
-.comparison { width: 100%; margin: .75rem 0; border-collapse: collapse; font-size: .9rem; }
-.comparison caption { text-align: left; font-weight: 600; margin-bottom: .3rem; }
-.comparison th, .comparison td { padding: .3rem; text-align: left; border-bottom: 1px solid #d6dfe4; }
-.plans article { background: white; padding: 1rem; border-left: 4px solid; flex: 1; min-width: 14rem; }
-p { margin: .35rem 0; }
-[role=alert] { color: #943a15; }
-</style>

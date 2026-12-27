@@ -117,31 +117,31 @@ function handleEscape(event: KeyboardEvent) {
 </script>
 
 <style scoped>
-.facility-picker { min-width: 0; color: #19364a; }
+.facility-picker { min-width: 0; color: var(--text); }
 .picker-heading, .directory-tools, .form-actions { display: flex; align-items: center; gap: .5rem; }
 .picker-heading { justify-content: space-between; padding: .65rem 0 .45rem; }
 .picker-heading h3 { font-size: 1rem; margin: 0; }
-.directory-tools { justify-content: space-between; font-size: .83rem; color: #475e68; }
+.directory-tools { justify-content: space-between; font-size: .83rem; color: var(--muted); }
 .facility-picker button { cursor: pointer; border-radius: .35rem; font: inherit; padding: .26rem .5rem; line-height: 1.45; }
 .facility-picker button:disabled { opacity: .55; cursor: default; }
-.facility-picker :is(button,input,textarea):focus-visible { outline: 2px solid #197a91; outline-offset: 2px; }
-.quiet-action, .add-action, .register-action { border: 1px solid #a9c3c6; background: white; color: #15525b; }
+.facility-picker :is(button,input,textarea):focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+.quiet-action, .add-action, .register-action { border: 1px solid var(--rule); background: var(--base); color: var(--mint); }
 .facility-picker .quiet-action, .facility-picker .add-action, .facility-picker .text-action { font-size: .84rem; }
-.facility-picker .text-action { background: transparent; border: 0; padding: .25rem 0; color: #155d69; text-decoration: underline; text-underline-offset: .16rem; }
+.facility-picker .text-action { background: transparent; border: 0; padding: .25rem 0; color: var(--mint); text-decoration: underline; text-underline-offset: .16rem; }
 .facility-list { margin: .4rem 0; padding: 0; list-style: none; }
-.facility-list li { display: grid; justify-items: start; gap: .28rem; padding: .55rem 0; border-top: 1px solid #d8e3e4; }
+.facility-list li { display: grid; justify-items: start; gap: .28rem; padding: .55rem 0; border-top: 1px solid var(--rule); }
 .identity { display: flex; flex-wrap: wrap; gap: .15rem .5rem; align-items: baseline; }
 .identity strong { overflow-wrap: anywhere; }
-.facility-id, .picked-location span { color: #48626c; font-size: .8rem; font-variant-numeric: tabular-nums; }
-.item-preview, .empty, .picked-location { margin: 0; color: #48626c; font-size: .86rem; line-height: 1.5; }
+.facility-id, .picked-location span { color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.item-preview, .empty, .picked-location { margin: 0; color: var(--muted); font-size: .86rem; line-height: 1.5; }
 .item-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .empty { padding: .65rem 0; }
 .register-action { width: 100%; margin: .35rem 0; }
 .search-field, .registration label { display: grid; gap: .25rem; font-size: .88rem; }
 .search-field { margin-top: .35rem; }
 .registration { display: grid; gap: .6rem; }
-.facility-picker input, .facility-picker textarea { box-sizing: border-box; min-width: 0; width: 100%; padding: .4rem .45rem; border: 1px solid #adbec5; border-radius: .3rem; background: white; font: inherit; color: inherit; }
+.facility-picker input, .facility-picker textarea { box-sizing: border-box; min-width: 0; width: 100%; padding: .4rem .45rem; border: 1px solid #adbec5; border-radius: .3rem; background: var(--base); font: inherit; color: inherit; }
 .facility-picker textarea { resize: vertical; }
 .primary-action { background: #155c66; color: white; border: 1px solid #155c66; }
-.picker-error { font-size: .88rem; color: #933718; }
+.picker-error { font-size: .88rem; color: var(--amber); }
 </style>

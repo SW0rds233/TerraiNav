@@ -138,6 +138,8 @@ export const useUserStore = defineStore('user', () => {
 
     localStorage.removeItem('terrainav_token')
     localStorage.removeItem('terrainav_user')
+    localStorage.removeItem('terrainav_session_token')
+    localStorage.removeItem('terrainav_api_key')
 
     console.log('用户已退出登录')
 

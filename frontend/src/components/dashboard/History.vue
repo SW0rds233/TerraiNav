@@ -31,7 +31,7 @@
       </article>
     </section>
     <div class="history-content">
-      <h3>原版分析记录</h3>
+      <h3>地形分析记录</h3>
       <div v-if="loading" class="loading-state">
         <p>加载中...</p>
       </div>
@@ -59,7 +59,7 @@
               <button class="btn" @click="toggleDetail(task)">
                 {{ expandedTaskId === task.id ? '收起详情' : '查看详情' }}
               </button>
-              <button class="btn" @click="downloadReport(task)" :disabled="!task.route_url || !task.input_image_url">
+              <button class="btn" @click="downloadReport(task)" :disabled="!task.route_url">
                 下载路线图
               </button>
               <button class="btn btn-danger" @click="deleteHistory(task)" :disabled="deleting === task.id">
@@ -83,36 +83,31 @@
                 <span class="path-desc">{{ task.description || '无数据' }}</span>
               </div>
 
-              <!-- 叠加图：原始地图 + 路线图透明叠放 -->
-              <div v-if="task.route_url && task.input_image_url" class="overlay-section">
-                <div class="overlay-controls">
-                  <label>路线图透明度：</label>
-                  <input
-                    type="range"
-                    v-model="overlayOpacity"
-                    min="0"
-                    max="100"
-                    step="1"
-                    class="opacity-slider"
-                  />
-                  <span>{{ overlayOpacity }}%</span>
+              <div v-if="task.input_image_url && task.input_image_url !== task.heatmap_url" class="overlay-section">
+                <div v-if="task.heatmap_url" class="overlay-controls">
+                  <label>热图不透明度
+                    <input type="range" v-model.number="heatOpacity" min="0" max="100" class="opacity-slider" />
+                    {{ heatOpacity }}%
+                  </label>
+                </div>
+                <div v-if="task.route_url" class="overlay-controls">
+                  <label>路线不透明度
+                    <input type="range" v-model.number="overlayOpacity" min="0" max="100" class="opacity-slider" />
+                    {{ overlayOpacity }}%
+                  </label>
                 </div>
                 <div class="overlay-container">
-                  <img
-                    :src="getImageUrl(task.input_image_url)"
-                    class="base-img"
-                    @error="onImageError"
-                  />
-                  <img
-                    :src="getImageUrl(task.route_url)"
-                    class="overlay-img"
-                    :style="{ opacity: overlayOpacity / 100 }"
-                    @error="onImageError"
-                  />
+                  <img :src="getImageUrl(task.input_image_url)" class="base-img" alt="分析原图" @error="onImageError" />
+                  <img v-if="task.heatmap_url" :src="getImageUrl(task.heatmap_url)" class="overlay-img"
+                    :style="{ opacity: heatOpacity / 100 }" alt="热图" @error="onImageError" />
+                  <img v-if="task.route_url" :src="getImageUrl(task.route_url)" class="overlay-img"
+                    :style="{ opacity: overlayOpacity / 100 }" alt="规划路线" @error="onImageError" />
                 </div>
               </div>
               <div v-else class="img-group">
-                <p class="no-overlay-hint">缺少原始地图或路线图，无法显示叠加效果</p>
+                <p>旧记录缺少独立原图，无法核对配准。下方为保存时的导出图。</p>
+                <img v-if="task.route_url || task.heatmap_url" :src="getImageUrl(task.route_url || task.heatmap_url)"
+                  alt="历史导出图" @error="onImageError" />
               </div>
             </div>
           </div>
@@ -190,7 +185,8 @@ const loading = ref(false)
 const error = ref('')
 const expandedTaskId = ref<number | null>(null)
 const deleting = ref<number | null>(null)
-const overlayOpacity = ref(50)
+const heatOpacity = ref(60)
+const overlayOpacity = ref(100)
 
 onMounted(() => {
   loadRuns()
@@ -272,7 +268,8 @@ const toggleDetail = (task: HistoryTask) => {
     expandedTaskId.value = null
   } else {
     expandedTaskId.value = task.id
-    overlayOpacity.value = 50
+    heatOpacity.value = 60
+    overlayOpacity.value = 100
   }
 }
 
@@ -282,11 +279,11 @@ const formatTime = (time: string) => {
 }
 
 const downloadReport = (task: HistoryTask) => {
-  if (!task.route_url || !task.input_image_url) {
-    alert('该任务缺少路线图或原始地图')
+  if (!task.route_url) {
+    alert('该任务缺少路线图')
     return
   }
-  window.open(getImageUrl(task.route_url), '_blank')
+  window.open(getImageUrl(task.route_url), '_blank', 'noopener')
 }
 
 const deleteHistory = async (task: HistoryTask) => {
@@ -493,11 +490,6 @@ const deleteHistory = async (task: HistoryTask) => {
 
 .overlay-img {
   pointer-events: none;
-}
-
-.no-overlay-hint {
-  color: #9ca3af;
-  font-size: 0.85rem;
 }
 
 .img-group {

@@ -138,7 +138,7 @@ class TerrainAssessor:
             "威胁等级_100分": cls._get_level_score(row["威胁等级"]),
         })
 
-    def assess_terrain(self, terrain_data):
+    def assess_terrain(self, terrain_data, grid_shape=None):
         """
         评估地形威胁分数
         :param terrain_data: agent返回的地形区块列表
@@ -146,6 +146,13 @@ class TerrainAssessor:
         """
         # 数据预处理
         df = pd.DataFrame(terrain_data)
+        if grid_shape is not None:
+            rows, cols = grid_shape
+            # Preserve the original row/column even when a whole strip failed.
+            if df.empty:
+                return pd.DataFrame(), list(range(cols)), list(range(rows))
+            df["X坐标"] = (df["ID"] - 1) % cols
+            df["Y坐标"] = (df["ID"] - 1) // cols
 
         # 清洗数据类型
         df["高程数值"] = df["高程"].str.replace("m", "").astype(float)
@@ -208,8 +215,8 @@ class TerrainAssessor:
         )
 
         # 获取唯一的X和Y坐标值（排序后用于构建矩阵索引）
-        unique_x = sorted(df["X坐标"].unique())
-        unique_y = sorted(df["Y坐标"].unique())
+        unique_x = list(range(cols)) if grid_shape else sorted(df["X坐标"].unique())
+        unique_y = list(range(rows)) if grid_shape else sorted(df["Y坐标"].unique())
 
         # 创建坐标到矩阵索引的映射
         x_to_idx = {x: i for i, x in enumerate(unique_x)}
@@ -254,7 +261,9 @@ class TerrainAssessor:
         cols = len(unique_x)
 
         # 初始化零矩阵
-        threat_matrix = np.zeros((rows, cols), dtype=np.float32)
+        threat_matrix = np.full((rows, cols), np.nan, dtype=np.float32)
+        if df.empty:
+            return threat_matrix
 
         # 填充威胁分数（使用矩阵索引）- 【优化】向量化赋值替代 df.iterrows()
         threat_matrix[df["矩阵Y"].values, df["矩阵X"].values] = df["最终威胁分数"].values

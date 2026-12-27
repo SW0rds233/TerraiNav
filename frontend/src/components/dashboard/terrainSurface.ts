@@ -1,0 +1,51 @@
+import { sample, type Scores } from './terrainGrid'
+
+export const bands = {
+  field: ['#1b64cb', '#10b9cc', '#26d4a1', '#f4d454', '#ff863e', '#f2344c'],
+  classic: ['#00ff00', '#ffff00', '#ff0000'],
+}
+export type Palette = keyof typeof bands
+export type Surface = 'continuous' | 'raw' | 'lines'
+
+function paletteTable(palette: Palette) {
+  const rgb = bands[palette].map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)))
+  return Array.from({ length: 1001 }, (_, i) => {
+    const pos = i * (rgb.length - 1) / 1000
+    const from = Math.min(Math.floor(pos), rgb.length - 2)
+    return rgb[from]!.map((v, k) => v + (rgb[from + 1]![k]! - v) * (pos - from))
+  })
+}
+
+// The raster is tied to the snapshot. Pan/zoom, opacity and the comparison
+// divider only transform the cached overlay. No per-frame heatmap synthesis.
+export function surfaceImage(values: Scores, mode: Surface, palette: Palette, size: [number, number]) {
+  const canvas = document.createElement('canvas')
+  const ratio = Math.min(1, 1600 / Math.max(...size))
+  const width = canvas.width = Math.max(1, Math.round(size[0] * ratio))
+  const height = canvas.height = Math.max(1, Math.round(size[1] * ratio))
+  const ctx = canvas.getContext('2d')!
+  const pixels = ctx.createImageData(width, height)
+  const table = paletteTable(palette)
+  const previous = new Int8Array(width).fill(-1)
+  const rows = values.length, cols = values[0]!.length
+  for (let y = 0; y < height; y++) {
+    let left = -1
+    for (let x = 0; x < width; x++) {
+      const v = sample(values, (y + 0.5) * rows / height, (x + 0.5) * cols / width, mode === 'raw')
+      if (v == null) {
+        left = previous[x] = -1
+        continue
+      }
+      const band = Math.floor(v / 10)
+      const line = mode === 'lines' && ((left !== -1 && left !== band) ||
+        (previous[x] !== -1 && previous[x] !== band))
+      left = previous[x] = band
+      const color = table[Math.min(1000, Math.max(0, Math.round(v * 10)))]!
+      const i = (y * width + x) * 4
+      for (let k = 0; k < 3; k++) pixels.data[i + k] = line ? 255 : color[k]!
+      pixels.data[i + 3] = mode === 'lines' && !line ? 145 : 255
+    }
+  }
+  ctx.putImageData(pixels, 0, 0)
+  return canvas.toDataURL()
+}

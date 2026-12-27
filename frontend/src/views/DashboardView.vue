@@ -1,5 +1,10 @@
 <template>
-  <div class="dashboard-layout">
+  <router-view v-if="route.meta.workbench" v-slot="{ Component }">
+    <KeepAlive :max="3">
+      <component :is="Component" :key="route.fullPath" />
+    </KeepAlive>
+  </router-view>
+  <div v-else class="dashboard-layout">
     <!-- 侧边栏导航 -->
     <aside class="dashboard-sidebar">
       <div class="sidebar-logo">
@@ -16,7 +21,13 @@
           <svg class="nav-icon" viewBox="0 0 24 24">
             <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/>
           </svg>
-          <span>地图分析</span>
+          <span>巡查编排</span>
+        </router-link>
+        <router-link to="/dashboard/terrain-analysis" class="nav-item">
+          <svg class="nav-icon" viewBox="0 0 24 24">
+            <path d="M12 2 1 7l11 5 11-5zM1 12l11 5 11-5v2l-11 5-11-5zM1 16l11 5 11-5v2l-11 5-11-5z"/>
+          </svg>
+          <span>地形分析</span>
         </router-link>
 
         <router-link
@@ -76,11 +87,10 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { useUserStore } from '../stores/userStore'
 
 const route = useRoute()
-const router = useRouter()
 const userStore = useUserStore()
 
 // 计算当前页面标题

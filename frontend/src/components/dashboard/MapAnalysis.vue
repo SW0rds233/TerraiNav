@@ -1,457 +1,284 @@
 <template>
-  <div class="dashboard">
-    <div class="dashboard-content">
-      <!-- 左侧控制面板 -->
-      <div class="left-panel">
-        <MapControls
-          :tile-source="tileSource"
-          :api-key="apiKey"
-          :api-provider="apiProvider"
-          :api-base-url="apiBaseUrl"
-          :api-model="apiModel"
-          :api-model-custom="apiModelCustom"
-          :api-max-workers="apiMaxWorkers"
-          :task-name="taskName"
-          :start-point="droneParams.startPoint"
-          :grid-blocks="droneParams.gridBlocks"
-          :analyzing="analyzing"
-          :can-analyze="canAnalyze"
-          :map-scale="mapScale"
-          :grid-blocks-valid="gridBlocksValid"
-          :parsed-grid-rows="parsedGridBlocks.n"
-          :parsed-grid-cols="parsedGridBlocks.m"
-          :analysis-progress="analysisProgress"
-          :analysis-tip="analysisTip"
-          :output-options="outputOptions"
-          :contour-enabled="contourEnabled"
-          :can-contour="canContour"
-          :contour-opacity="contourOpacity"
-          :has-result="analysisResult.stats !== null"
-          :heatmap-opacity="heatmapOpacity"
-          :path-opacity="pathOpacity"
-          @update:tile-source="onTileSourceChange"
-          @update:api-key="onApiKeyChange"
-          @update:api-provider="(v: string) => apiProvider = v"
-          @update:api-base-url="(v: string) => apiBaseUrl = v"
-          @update:api-model="(v: string) => apiModel = v"
-          @update:api-model-custom="(v: string) => apiModelCustom = v"
-          @update:api-max-workers="(v: number) => apiMaxWorkers = v"
-          @update:task-name="onTaskNameChange"
-          @update:start-point="onStartPointChange"
-          @update:grid-blocks="onGridBlocksChange"
-          @update:output-options="onOutputOptionsChange"
-          @update:contour-opacity="(v: number) => contourOpacity = v"
-          @update:heatmap-opacity="(v: number) => heatmapOpacity = v"
-          @update:path-opacity="(v: number) => pathOpacity = v"
-          @test-api="testApiKey"
-          @start-analysis="startAnalysis"
-          @toggle-contour="onToggleContour"
-        />
+  <WorkbenchShell ref="shell" v-model:expanded="expanded" toggle="分析详情" panel-label="地形分析">
+    <template #title>
+      <input v-model.trim="taskName" aria-label="任务名称" maxlength="200" :disabled="!!region" placeholder="输入任务名称" />
+    </template>
+    <template #actions>
+      <span class="tn-status">{{ result ? '分析完成' : busy ? '分析中' : session ? '已有会话' : '待连接模型' }}</span>
+      <button v-if="result" class="tn-primary" @click="reset"><DeskIcon name="area" />重新选区</button>
+      <button v-else class="tn-primary" :disabled="busy || !cells.length" @click="session ? submit() : settings()">
+        <DeskIcon name="layers" />{{ busy ? percent + '%' : session ? '开始分析' : '连接模型' }}
+      </button>
+    </template>
+    <template #rail>
+      <button @click="overview"><DeskIcon name="area" />{{ region ? '全局' : '选区' }}</button>
+      <button v-if="!region" @click="settings"><DeskIcon name="wave" />模型</button>
+      <button :disabled="!result" :aria-pressed="expanded" @click="expanded = !expanded"><DeskIcon name="route" />路线</button>
+    </template>
 
-        <!-- 最近任务 -->
-        <div class="recent-tasks">
-          <div class="tasks-header">
-            <h3>最近任务</h3>
-            <button class="refresh-btn" @click="refreshTasks">刷新</button>
-          </div>
-          <div class="tasks-list">
-            <div v-for="task in recentTasks" :key="task.id" class="task-item">
-              <div class="task-preview">
-                <div class="task-thumb-placeholder"></div>
-              </div>
-              <div class="task-info">
-                <div class="task-name ellipsis">{{ task.name }}</div>
-                <div class="task-time">{{ task.time }}</div>
-                <div class="task-status" :class="task.status">{{ task.statusText }}</div>
-              </div>
-            </div>
-          </div>
-        </div>
+    <template #map>
+      <TerrainMap ref="map" :tile-source="tileSource" :region="region" :cells="cells" :result="result"
+        :original="result ? service + result.upload_url : ''" :start="start" :selected="selected?.id"
+        :grid="grid" :heat="heat" :path="path" :mode="mode" :palette="palette" :opacity="opacity"
+        :path-opacity="pathOpacity" :compare="compare" :contour="contour" :contour-opacity="contourOpacity"
+        @bounds="viewport = $event" @select="choose" />
+      <div class="tn-float tn-tools" v-if="result" role="group" aria-label="热图显示">
+        <button v-for="view in modes" :key="view.id" :aria-pressed="heat && mode === view.id"
+          @click="mode = view.id; heat = true">{{ view.label }}</button>
       </div>
+      <div v-else class="tn-float tn-tools"><DeskIcon name="grid" />{{ rows }} 行 × {{ cols }} 列</div>
+      <div class="tn-map-actions">
+        <button class="tn-float" v-if="result" :aria-pressed="compare" @click="compare = !compare; heat = true">
+          <DeskIcon name="split" />底图对照
+        </button>
+        <LayerPicker>
+          <label><input type="checkbox" v-model="grid" />分块网格</label>
+          <template v-if="result">
+            <label><input type="checkbox" v-model="heat" />态势热图</label>
+            <label v-if="heat">不透明度 {{ opacity }}%
+              <input aria-label="热图不透明度" v-model.number="opacity" type="range" min="0" max="100" />
+            </label>
+            <label>色带<select v-model="palette"><option value="field">蓝绿黄红</option><option value="classic">经典绿黄红</option></select></label>
+            <label><input type="checkbox" v-model="path" :disabled="!result.path_coords?.length" />规划路线</label>
+            <label v-if="path">路线不透明度 {{ pathOpacity }}%<input type="range" min="0" max="100" v-model.number="pathOpacity" /></label>
+          </template>
+          <button class="tn-outline" :disabled="contourBusy || !viewport" @click="toggleContour">{{ contourBusy ? '正在取高程…' : contour ? '隐藏等高线' : '叠加地形等高线' }}</button>
+          <label v-if="contour">等高线不透明度 {{ contourOpacity }}%<input type="range" min="0" max="100" v-model.number="contourOpacity" /></label>
+        </LayerPicker>
+      </div>
+      <div class="tn-float tn-legend" v-if="result && heat">
+        <div><strong>待核查分</strong><small>{{ mode === 'raw' ? '原始分值' : mode === 'lines' ? '每 10 分一线' : '趋势示意' }}</small></div>
+        <div><div class="tn-band" :style="{ background: 'linear-gradient(90deg,' + bands[palette].join(',') + ')' }"></div>
+          <div class="tn-ticks"><span v-for="v in [0,20,40,60,80,100]" :key="v">{{ v }}</span></div>
+        </div>
+        <span><i class="tn-hatch"></i>无分</span>
+      </div>
+      <div v-else class="tn-float tn-legend">
+        <DeskIcon name="pin" />{{ region ? '固定选区 · 起点格 ' + start : '拖动地图选区，点击格子设置起点' }}
+      </div>
+    </template>
 
-      <!-- 右侧：地图 + 结果 -->
-      <div class="right-panel">
-        <div class="map-panel">
-          <MapSelector
-            ref="mapSelectorRef"
-            :grid-rows="parsedGridBlocks.m"
-            :grid-cols="parsedGridBlocks.n"
-            :start-point="droneParams.startPoint"
-            :tile-source="tileSource"
-            :contour-overlay-url="contourOverlayUrl"
-            :contour-overlay-bounds="contourOverlayBounds"
-            :contour-opacity="contourOpacity"
-            :heatmap-overlay-url="heatmapOverlayUrl"
-            :heatmap-overlay-bounds="resultOverlayBounds"
-            :heatmap-opacity="heatmapOpacity"
-            :path-overlay-url="pathOverlayUrl"
-            :path-overlay-bounds="resultOverlayBounds"
-            :path-opacity="pathOpacity"
-            @update:bounds="onMapBoundsChange"
-            @update:scale="onMapScaleUpdate"
-            @select-block="onMapBlockSelect"
-          />
-        </div>
-        <MapResultPanel
-          :stats="analysisResult.stats"
-          :threat-points="filteredThreatPoints"
-          :analysis-progress="analysisProgress"
-          @download-image="downloadImage"
-          @show-path-details="showPathDetails"
-        />
+    <template #summary>
+      <DeskIcon name="grid" />
+      <template v-if="result">
+        <strong class="tn-mint">判读完成</strong><span>有效 {{ valid.length }}/{{ cells.length }}</span>
+        <span class="tn-amber" v-if="cells.length !== valid.length">缺失 {{ cells.length - valid.length }}</span>
+        <span v-if="route.length">路径 {{ result.best_path_length.toFixed(1) }} 格</span>
+        <span v-else class="tn-amber">未生成路线</span>
+      </template>
+      <template v-else-if="busy"><strong>{{ progress }}</strong><span>{{ percent }}%</span></template>
+      <template v-else><strong>选区预览</strong><span>{{ cells.length }} 格</span><span>起点 {{ start }}</span></template>
+    </template>
+    <template #fold>
+      <div class="tn-fold-body">
+        <template v-if="result">
+          <div class="tn-line">
+            <strong>路径顺序</strong>
+            <span class="tn-muted">{{ result.image_size.join(' × ') }} px · {{ elapsed }} s</span>
+          </div>
+          <p v-if="route.length" class="tn-path">{{ route.map(c => c.id).join(' → ') }}</p>
+          <p v-else class="tn-amber">{{ cells[start - 1]?.missing ? '起点缺失，未生成路线。' : '没有可用的路径。' }}</p>
+          <div class="tn-line">
+            <span>最高 {{ highest }} · 均值 {{ average }}</span>
+            <a :href="service + result.upload_url" target="_blank" rel="noopener" download>原图</a>
+            <a :href="service + result.heatmap_url" target="_blank" rel="noopener" download>经典热图</a>
+            <a v-if="result.pathmap_url" :href="service + result.pathmap_url" target="_blank" rel="noopener" download>路线图</a>
+          </div>
+          <small>以网格为单位计算直线距离，未校验现场通行条件。热图和路线分别导出为透明图。</small>
+        </template>
+        <p v-else>自西北向东逐行编号。提交后固定范围，返回结果只覆盖该次选区。</p>
       </div>
-    </div>
-  </div>
+    </template>
+
+    <p v-if="error" role="alert" class="tn-error">{{ error }}</p>
+    <MapResultPanel v-if="result && selected" :result="result" :selected="selected" :start="start" :saved="saved"
+      @select="choose" @focus="focus" @home="overview" @route="expanded = true; path = true; shell?.hidePanel()" />
+    <template v-else>
+      <header class="tn-section">
+        <div class="tn-line"><h2>{{ busy ? '选区已固定' : '地形分析' }}</h2>
+          <span class="tn-muted">{{ cells.length }} 个分块</span>
+        </div>
+        <p class="tn-muted">格 {{ start }} 出发 · 按行从西北向东编号</p>
+      </header>
+      <div class="tn-scroll">
+        <fieldset class="tn-section tn-stack" :disabled="busy">
+          <label>底图来源
+            <select v-model="tileSource"><option value="esri">卫星影像 · Esri</option><option value="demcontour">等高线地形图</option></select>
+          </label>
+          <div class="tn-pair">
+            <label>行<input type="number" min="1" max="24" v-model.number="rows" /></label>
+            <label>列<input type="number" min="1" max="24" v-model.number="cols" /></label>
+          </div>
+          <p v-if="!cells.length" class="tn-amber">行列数须为 1 至 24 的整数。</p>
+          <div class="tn-coords" v-if="bounds">
+            <span>西北　{{ bounds.north.toFixed(6) }}, {{ bounds.west.toFixed(6) }}</span>
+            <span>东南　{{ bounds.south.toFixed(6) }}, {{ bounds.east.toFixed(6) }}</span>
+          </div>
+        </fieldset>
+        <details class="tn-section" ref="connection" :open="!session" v-show="!busy">
+          <summary>模型设置</summary>
+          <MapControls v-model="session" />
+        </details>
+        <section class="tn-section tn-stack" v-if="recent.length">
+          <div class="tn-line"><h3>最近分析</h3><router-link to="/dashboard/history">全部记录</router-link></div>
+          <div class="tn-line" v-for="item in recent" :key="item.id"><span>{{ item.name }}</span><small>{{ item.time }}</small></div>
+        </section>
+      </div>
+      <footer class="tn-section tn-stack">
+        <template v-if="busy"><span role="status">{{ progress }} · {{ percent }}%</span><progress :value="percent" max="100"></progress></template>
+        <p v-else class="tn-muted">分析将调用已连接的模型。完成后可放大分块并对照原始影像。</p>
+        <button class="tn-primary" :disabled="busy || !cells.length" @click="session ? submit() : settings()">
+          {{ busy ? '正在分析…' : session ? '固定选区并分析' : '配置模型连接' }}<DeskIcon name="arrow" />
+        </button>
+      </footer>
+    </template>
+  </WorkbenchShell>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import axios from 'axios'
 import { useUserStore } from '../../stores/userStore'
-import MapSelector from './MapSelector.vue'
+import WorkbenchShell from './WorkbenchShell.vue'
+import DeskIcon from './DeskIcon.vue'
+import LayerPicker from './LayerPicker.vue'
 import MapControls from './MapControls.vue'
+import TerrainMap from './TerrainMap.vue'
 import MapResultPanel from './MapResultPanel.vue'
+import type { Bounds } from './facilities'
+import { regionCells, routeCells, type TerrainCell, type TerrainResult, type Viewport } from './terrainGrid'
+import { bands, type Palette, type Surface } from './terrainSurface'
+import { analyze, failure, saveAnalysis, service, type RegionRequest } from './terrainService'
 
-interface AnalysisProgress {
-  status: 'idle' | 'pending' | 'running' | 'completed' | 'failed'
-  message: string
-  progress_percent: number
-}
+const shell = ref<InstanceType<typeof WorkbenchShell> | null>(null)
+const map = ref<InstanceType<typeof TerrainMap> | null>(null)
+const connection = ref<HTMLDetailsElement | null>(null)
+const user = useUserStore()
+const taskName = ref('地形核查')
+const session = ref(localStorage.getItem('terrainav_session_token') || '')
+const viewport = shallowRef<Viewport | null>(null)
+const region = shallowRef<RegionRequest>()
+const bounds = computed(() => region.value ?? viewport.value)
+const rows = ref(3), cols = ref(5), start = ref(1)
+const tileSource = ref('esri'), busy = ref(false), expanded = ref(false)
+const progress = ref(''), percent = ref(0), elapsed = ref(''), error = ref(''), saved = ref('')
+const grid = ref(true), heat = ref(true), path = ref(true), compare = ref(false)
+const opacity = ref(64), pathOpacity = ref(95), contourOpacity = ref(70)
+const contour = shallowRef<{ url: string; bounds: Bounds } | null>(null)
+const contourBusy = ref(false)
+const mode = ref<Surface>('continuous'), palette = ref<Palette>('field')
+const modes = [{ id: 'continuous', label: '连续热图' }, { id: 'raw', label: '原始分块' }, { id: 'lines', label: '等值线' }] as const
+const result = shallowRef<TerrainResult | null>(null)
+const selected = shallowRef<TerrainCell>()
+const cells = computed(() => result.value?.cells ??
+  (bounds.value ? regionCells(bounds.value, rows.value, cols.value) : []))
+const valid = computed(() => cells.value.flatMap(c => c.score == null ? [] : [c.score]))
+const average = computed(() => valid.value.length ? (valid.value.reduce((a,b) => a+b, 0) / valid.value.length).toFixed(1) : '—')
+const highest = computed(() => valid.value.length ? Math.max(...valid.value).toFixed(1) : '—')
+const route = computed(() => result.value ? routeCells(result.value) : [])
+const recent = ref<{ id: number; name: string; time: string }[]>([])
+const controller = new AbortController()
+let overlayRequest = 0
+watch([rows, cols], () => { start.value = 1 })
+watch(heat, on => { if (!on) compare.value = false })
 
-interface AnalysisResult {
-  heatmap: string
-  path: string
-  stats: { pathLength: string; maxThreat: string; avgThreat: string; time: string } | null
-  threatPoints: ThreatPoint[]
-  threatStats: { topThreatBlock: string; distribution: string; priorityPatrol: string } | null
-  _rawData?: any
-}
-
-interface ThreatPoint {
-  id: number; rank: number; block: string; threatScore: number
-  coordinate: string; location: string; description: string; reason: string
-}
-
-interface RecentTask {
-  id: number; name: string; time: string; status: 'success' | 'failed' | 'pending'; statusText: string; thumbnail: string
-}
-
-interface MapBounds {
-  north: number; south: number; east: number; west: number; zoom: number
-}
-
-const userStore = useUserStore()
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000'
-
-const apiClient = axios.create({ baseURL: API_BASE_URL, timeout: 480000 })
-apiClient.interceptors.request.use((config) => {
-  const k = localStorage.getItem('terrainav_api_key')
-  if (k) config.headers['X-API-Key'] = k
-  const session = localStorage.getItem('terrainav_session_token')
-  if (session) config.headers['X-Session-Token'] = session
-  return config
-}, (e) => Promise.reject(e))
-apiClient.interceptors.response.use((r) => r, (error) => {
-  const msg = error.response?.data?.error || error.response?.data?.message || '请求失败'
-  throw new Error(msg)
-})
-
-// ========== 状态 ==========
-const mapSelectorRef = ref<InstanceType<typeof MapSelector> | null>(null)
-const mapBounds = ref<MapBounds | null>(null)
-const mapScale = ref(0)
-const tileSource = ref('esri')
-const apiKey = ref('')
-const apiProvider = ref('dashscope')
-const apiBaseUrl = ref('')
-const apiModel = ref('qwen3.6-plus')
-const apiModelCustom = ref('')
-const apiMaxWorkers = ref(4)
-const analyzing = ref(false)
-const taskName = ref('')
-const droneParams = ref({ startPoint: '0,0', gridBlocks: '4 * 4' })
-const outputOptions = ref({ heatmap: true, path: true, quality: 'high' })
-const recentTasks = ref<RecentTask[]>([])
-
-// 等高线叠加
-const contourEnabled = ref(false)
-const contourOverlayUrl = ref<string | null>(null)
-const contourOverlayBounds = ref<{ north: number; south: number; east: number; west: number } | null>(null)
-const contourOpacity = ref(50)
-
-// 热力图 / 路径图叠加 (分析完成后显示在地图上)
-const heatmapOverlayUrl = ref<string | null>(null)
-const pathOverlayUrl = ref<string | null>(null)
-const resultOverlayBounds = ref<{ north: number; south: number; east: number; west: number } | null>(null)
-const heatmapOpacity = ref(60)
-const pathOpacity = ref(60)
-
-const analysisResult = ref<AnalysisResult>({ heatmap: '', path: '', stats: null, threatPoints: [], threatStats: null })
-const analysisProgress = ref<AnalysisProgress>({ status: 'idle', message: '准备分析', progress_percent: 0 })
-
-// ========== 计算属性 ==========
-const canAnalyze = computed(() => apiKey.value !== '' && !analyzing.value && mapBounds.value !== null)
-
-const analysisTip = computed(() => {
-  if (analyzing.value) return analysisProgress.value.message || '正在分析中...'
-  if (analysisProgress.value.status === 'completed') return '分析完成'
-  if (mapBounds.value) return '点击"开始智能分析"提交当前地图区域'
-  return '在地图上拖拽/缩放以选择目标区域'
-})
-
-const parsedGridBlocks = computed(() => {
-  const parts = droneParams.value.gridBlocks.split('*').map((p) => parseInt(p.trim()))
-  return { m: parts[0] || 0, n: parts[1] || 0 }
-})
-
-const gridBlocksValid = computed(() => {
-  const { m, n } = parsedGridBlocks.value
-  return (m ?? 0) > 0 && (n ?? 0) > 0
-})
-
-const filteredThreatPoints = computed(() => {
-  return (analysisResult.value.threatPoints || [])
-    .filter((p) => p.threatScore >= 40)
-    .sort((a, b) => b.threatScore - a.threatScore)
-    .map((p, i) => ({ ...p, rank: i + 1 }))
-})
-
-const canContour = computed(() => mapBounds.value !== null && !analyzing.value)
-
-// ========== 事件处理 ==========
-function onTileSourceChange(v: string) { tileSource.value = v }
-function onApiKeyChange(v: string) { apiKey.value = v }
-function onTaskNameChange(v: string) { taskName.value = v }
-function onStartPointChange(v: string) { droneParams.value.startPoint = v }
-function onGridBlocksChange(v: string) { droneParams.value.gridBlocks = v }
-function onOutputOptionsChange(v: { heatmap: boolean; path: boolean; quality: string }) { outputOptions.value = { ...v } }
-function onMapBoundsChange(bounds: MapBounds) { mapBounds.value = bounds }
-function onMapScaleUpdate(scale: number) { mapScale.value = scale }
-function onMapBlockSelect(_blockId: number, _lat: number, _lng: number, row: number, col: number) {
-  droneParams.value.startPoint = `${row},${col}`
-}
-
-const onToggleContour = async () => {
-  if (!canContour.value || !mapBounds.value) return
-  contourEnabled.value = !contourEnabled.value
-  if (!contourEnabled.value) {
-    contourOverlayUrl.value = null
-    contourOverlayBounds.value = null
-    return
+function settings() {
+  shell.value?.showPanel()
+  if (connection.value) {
+    connection.value.open = true
+    connection.value.scrollIntoView({ block: 'nearest' })
   }
+}
+function overview() {
+  if (region.value) {
+    map.value?.fit(region.value)
+    shell.value?.hidePanel()
+  } else shell.value?.showPanel()
+}
+function focus(cell: TerrainCell) {
+  map.value?.focus(cell)
+  shell.value?.hidePanel()
+}
+function choose(cell: TerrainCell) {
+  if (busy.value) return
+  if (!result.value) { start.value = cell.id; return }
+  selected.value = cell
+  shell.value?.showPanel()
+}
+function reset() {
+  overlayRequest++
+  contourBusy.value = false
+  result.value = contour.value = null
+  region.value = selected.value = undefined
+  expanded.value = compare.value = false
+  error.value = saved.value = ''
+  session.value = localStorage.getItem('terrainav_session_token') || ''
+}
+async function toggleContour() {
+  if (!bounds.value || contourBusy.value) return
+  if (contour.value) { contour.value = null; return }
+  const id = ++overlayRequest
+  error.value = ''
+  contourBusy.value = true
   try {
-    const { data } = await apiClient.post('/api/map_overlay', {
-      north: mapBounds.value.north,
-      south: mapBounds.value.south,
-      east: mapBounds.value.east,
-      west: mapBounds.value.west,
-      zoom: mapBounds.value.zoom,
+    const { data } = await axios.post(service + '/api/map_overlay', bounds.value,
+      { timeout: 90000, signal: controller.signal })
+    if (!data.success) throw new Error(data.error || '等高线获取失败')
+    if (overlayRequest === id) contour.value = { url: service + data.image_url, bounds: data.bounds }
+  } catch (e) { if (overlayRequest === id) error.value = failure(e) }
+  finally { if (overlayRequest === id) contourBusy.value = false }
+}
+async function refresh() {
+  if (!user.user.id) return
+  try {
+    const { data } = await axios.get(service + '/api/history/recent', {
+      params: { user_id: user.user.id, limit: 3 }, signal: controller.signal, timeout: 12000,
     })
-    if (data.success) {
-      contourOverlayUrl.value = API_BASE_URL + data.image_url
-      contourOverlayBounds.value = data.bounds
-    } else {
-      contourEnabled.value = false
-      alert('生成等高线失败: ' + (data.error || '未知错误'))
-    }
-  } catch (e: any) {
-    contourEnabled.value = false
-    alert('生成等高线失败: ' + e.message)
-  }
+    if (data.success) recent.value = data.histories
+  } catch { recent.value = [] }
 }
 
-// ========== API ==========
-const initApi = async (key: string) => {
-  const payload: Record<string, any> = { api_key: key }
-  const model = apiModel.value === 'custom-model' ? apiModelCustom.value : apiModel.value
-  if (model) payload.model = model
-  if (apiBaseUrl.value) payload.base_url = apiBaseUrl.value
-  payload.max_workers = apiMaxWorkers.value
-  return (await apiClient.post('/api/init', payload)).data
-}
-
-const waitForTaskResult = async (taskId: string) => {
-  const start = Date.now()
-  while (true) {
-    const { data } = await apiClient.get(`/api/task_status/${taskId}`)
-    if (!data.success) throw new Error(data.error || '查询任务状态失败')
-    analysisProgress.value = {
-      status: data.status,
-      message: data.progress || '正在分析中...',
-      progress_percent: data.progress_percent ?? analysisProgress.value.progress_percent,
-    }
-    if (data.status === 'completed') return data.result
-    if (data.status === 'failed') throw new Error(data.error || '任务失败')
-    if (Date.now() - start > 480000) throw new Error('任务超时')
-    await new Promise((r) => setTimeout(r, 2000))
-  }
-}
-
-const testApiKey = async () => {
-  if (!apiKey.value) { alert('请输入API密钥'); return }
+async function submit() {
+  const origin = cells.value[start.value - 1]
+  if (region.value || !viewport.value || !origin || !session.value || busy.value) return
+  const request = { ...viewport.value, rows: rows.value, cols: cols.value,
+    start_point: origin.row + ',' + origin.col, tile_source: tileSource.value }
+  // Keep the preview anchored to this immutable request while the user navigates.
+  region.value = request
+  busy.value = true
+  error.value = ''
+  progress.value = '正在采集影像'
+  percent.value = 0
+  const before = performance.now()
   try {
-    const r = await initApi(apiKey.value)
-    if (r.success) {
-      localStorage.setItem('terrainav_api_key', apiKey.value)
-      localStorage.setItem('terrainav_session_token', r.session_token || '')
-      alert(r.message || '连接成功')
-    } else {
-      localStorage.removeItem('terrainav_api_key')
+    const data = await analyze(request, session.value, controller.signal, (text, value) => {
+      progress.value = text
+      percent.value = value
+    })
+    elapsed.value = ((performance.now() - before) / 1000).toFixed(1)
+    result.value = data
+    selected.value = data.cells[(data.patrol_points[0]?.cell_id ?? start.value) - 1]
+    heat.value = true
+    path.value = !!data.path_coords?.length
+    saved.value = user.user.id ? '保存中' : '未保存'
+    await nextTick()
+    overview()
+    if (user.user.id) {
+      saveAnalysis(data, user.user.id, taskName.value).then(() => {
+        if (result.value === data) saved.value = '已存入历史'
+        void refresh()
+      }).catch(e => { if (result.value === data) saved.value = '保存失败，' + failure(e) })
+    }
+  } catch (e) {
+    error.value = failure(e)
+    region.value = undefined
+    if (error.value.includes('会话')) {
+      session.value = ''
       localStorage.removeItem('terrainav_session_token')
-      alert('连接失败: ' + (r.error || '未知错误'))
     }
-  } catch (e: any) {
-    alert('连接失败: ' + e.message)
-    localStorage.removeItem('terrainav_api_key')
-    localStorage.removeItem('terrainav_session_token')
-  }
+    shell.value?.showPanel()
+  } finally { busy.value = false }
 }
-
-const startAnalysis = async () => {
-  if (!canAnalyze.value) return
-  analyzing.value = true
-  const t0 = Date.now()
-  try {
-    analysisProgress.value = { status: 'pending', message: '已提交...', progress_percent: 5 }
-    if (!localStorage.getItem('terrainav_api_key')) localStorage.setItem('terrainav_api_key', apiKey.value)
-    if (!mapBounds.value) throw new Error('请先选择地图区域')
-
-    const divide = droneParams.value.gridBlocks.replace(/\s*/g, '')
-    const res = await apiClient.post('/api/analyze_map_region', {
-      north: mapBounds.value.north, south: mapBounds.value.south,
-      east: mapBounds.value.east, west: mapBounds.value.west,
-      zoom: mapBounds.value.zoom, divide, start_point: droneParams.value.startPoint,
-      tile_source: tileSource.value,
-    })
-    if (!res.data.success) throw new Error(res.data.error || '任务启动失败')
-
-    const result = await waitForTaskResult(res.data.task_id)
-    const t1 = ((Date.now() - t0) / 1000).toFixed(1)
-    analysisProgress.value = { status: 'completed', message: '分析完成', progress_percent: 100 }
-
-    // 处理威胁矩阵
-    const tm = result.threat_matrix || []
-    let maxT = 0, totalT = 0, cnt = 0
-    for (const row of tm) for (const v of row) { if (v > 0) { maxT = Math.max(maxT, v); totalT += v; cnt++ } }
-    const avgT = cnt > 0 ? (totalT / cnt).toFixed(1) : '0.0'
-
-    const pts: ThreatPoint[] = (result.patrol_points || []).map((pt: any, idx: number) => ({
-      id: idx + 1, rank: pt.rank || idx + 1, block: pt.block || '',
-      threatScore: pt.threat_score || 0,
-      coordinate: pt.pixel_coords ? `${pt.pixel_coords[0]},${pt.pixel_coords[1]}` : '',
-      location: pt.block_position || '', description: '', reason: pt.threat_reason || '',
-    }))
-
-    analysisResult.value = {
-      heatmap: `${API_BASE_URL}${result.heatmap_url || ''}`,
-      path: `${API_BASE_URL}${result.pathmap_url || ''}`,
-      stats: { pathLength: result.best_path_length?.toFixed(1) || '0.0', maxThreat: maxT.toFixed(1), avgThreat: avgT, time: t1 },
-      threatPoints: pts,
-      threatStats: {
-        topThreatBlock: pts[0]?.block || '-',
-        distribution: `共 ${pts.length} 个高威胁点`,
-        priorityPatrol: pts.slice(0, 4).map((p) => p.block).join('、') || '-',
-      },
-      _rawData: result,
-    }
-
-    // 热力图 / 路径图叠加到地图上
-    resultOverlayBounds.value = mapBounds.value ? { ...mapBounds.value } : null
-    heatmapOverlayUrl.value = result.heatmap_url ? `${API_BASE_URL}${result.heatmap_url}` : null
-    pathOverlayUrl.value = result.pathmap_url ? `${API_BASE_URL}${result.pathmap_url}` : null
-
-    localStorage.setItem('terrainav_api_key', apiKey.value)
-
-    // 保存历史
-    if (userStore.user.id && userStore.user.id > 0) {
-      try {
-        await axios.post(`${API_BASE_URL}/api/history`, {
-          user_id: userStore.user.id,
-          task_name: taskName.value.trim() || `地图分析 ${new Date().toLocaleDateString()}`,
-          description: result.path_description || '路径规划任务',
-          input_image_url: result.heatmap_url || '',
-          heatmap_url: result.heatmap_url || '',
-          route_url: result.pathmap_url || '',
-          report_url: '', task_status: 'completed', task_time: new Date().toISOString(),
-        })
-        await refreshTasks()
-      } catch (e) { console.error('保存历史失败:', e) }
-    }
-
-    alert(`分析完成！用时 ${t1} 秒`)
-  } catch (e: any) {
-    analysisProgress.value = { status: 'failed', message: e.message, progress_percent: 100 }
-    alert('分析失败: ' + e.message)
-  } finally { analyzing.value = false }
-}
-
-const showPathDetails = () => {
-  const raw = analysisResult.value._rawData
-  if (raw?.path_coords) {
-    const coords = raw.path_coords as number[][]
-    let msg = `路径坐标 (共 ${coords.length} 个):\n\n`
-    coords.forEach((c, i) => { msg += `${i + 1}. (${c[0]}, ${c[1]})\n` })
-    if (raw.best_path_length) msg += `\n总路径长度: ${raw.best_path_length.toFixed(2)}`
-    alert(msg)
-  } else alert('暂无路径数据')
-}
-
-const downloadImage = async (type: 'heatmap' | 'path') => {
-  const url = type === 'heatmap' ? analysisResult.value.heatmap : analysisResult.value.path
-  if (!url) { alert('没有可下载的图片'); return }
-  const link = document.createElement('a')
-  link.href = url; link.download = `map_${type}_${Date.now()}.png`; link.target = '_blank'
-  document.body.appendChild(link); link.click(); document.body.removeChild(link)
-}
-
-const refreshTasks = async () => {
-  if (!userStore.user.id || userStore.user.id <= 0) return
-  try {
-    const { data } = await axios.get(`${API_BASE_URL}/api/history/recent`, {
-      params: { user_id: userStore.user.id, limit: 3 },
-    })
-    if (data.success) recentTasks.value = data.histories
-  } catch (e) { console.error('加载任务失败:', e) }
-}
-
-onMounted(() => {
-  const savedKey = localStorage.getItem('terrainav_api_key')
-  if (savedKey) apiKey.value = savedKey
-  const savedDP = localStorage.getItem('terrainav_drone_params')
-  if (savedDP) {
-    try { const p = JSON.parse(savedDP); if (p.gridBlocks) droneParams.value.gridBlocks = p.gridBlocks; if (p.startPoint) droneParams.value.startPoint = p.startPoint } catch {}
-  }
-  refreshTasks()
-})
-
-onUnmounted(() => {})
+onMounted(refresh)
+onBeforeUnmount(() => controller.abort())
 </script>
-
-<style scoped>
-.dashboard { height: 100%; display: flex; flex-direction: column; background: #f1f5f9; min-height: 100vh; }
-.dashboard-content { display: flex; flex: 1; gap: 1rem; padding: 0 1rem 1rem; max-width: 1600px; margin: 0 auto; width: 100%; overflow: auto; }
-.left-panel { width: 320px; display: flex; flex-direction: column; gap: 0.65rem; flex-shrink: 0; }
-.right-panel { flex: 1; display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; overflow-x: hidden; overflow-y: auto; }
-.map-panel { flex-shrink: 0; aspect-ratio: 1 / 1; width: 100%; border-radius: 12px; overflow: hidden; border: none; background: #000; box-shadow: 0 2px 8px rgba(0,0,0,0.08), 0 4px 16px rgba(0,0,0,0.04); transition: box-shadow 0.2s; }
-.map-panel:hover { box-shadow: 0 4px 12px rgba(0,0,0,0.12), 0 8px 24px rgba(0,0,0,0.06); }
-
-/* 最近任务 */
-.recent-tasks { background: white; border-radius: 10px; padding: 0.85rem 1.1rem; box-shadow: 0 1px 3px rgba(0,0,0,0.04); border: 1px solid #e2e8f0; }
-.tasks-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem; }
-.tasks-header h3 { font-size: 0.82rem; color: #334155; font-weight: 600; }
-.refresh-btn { padding: 0.2rem 0.5rem; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 4px; cursor: pointer; font-size: 0.7rem; color: #64748b; transition: all 0.15s; }
-.refresh-btn:hover { background: #e2e8f0; color: #334155; }
-.tasks-list { display: flex; flex-direction: column; gap: 0.5rem; }
-.task-item { display: flex; gap: 0.5rem; align-items: center; padding: 0.35rem 0; border-radius: 6px; transition: background 0.15s; }
-.task-item:hover { background: #f8fafc; }
-.task-preview { width: 32px; height: 32px; border-radius: 5px; overflow: hidden; flex-shrink: 0; }
-.task-thumb-placeholder { width: 100%; height: 100%; background: linear-gradient(135deg, #818cf8, #6366f1); border-radius: 5px; }
-.task-info { flex: 1; min-width: 0; }
-.task-name { font-size: 0.76rem; color: #334155; font-weight: 500; }
-.task-time { font-size: 0.66rem; color: #94a3b8; }
-.task-status { font-size: 0.66rem; padding: 0.1rem 0.3rem; border-radius: 3px; display: inline-block; }
-.task-status.success { background: #dcfce7; color: #166534; }
-.task-status.failed { background: #fee2e2; color: #991b1b; }
-.task-status.pending { background: #fef9c3; color: #854d0e; }
-.ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; display: block; }
-</style>

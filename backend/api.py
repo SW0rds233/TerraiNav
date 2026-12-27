@@ -39,7 +39,8 @@ _SSL_CTX.verify_mode = ssl.CERT_NONE
 from agent import TerrainAnalyzer
 from assess import TerrainAssessor
 from path import PathPlanner
-from inspection import snapshot
+from inspection import (capture_region, grid_centers, grid_shape, pixel_box,
+                        projected_bounds, snapshot)
 from inspection_history import history as inspection_history, issue_session
 
 # 导入数据库模块
@@ -129,18 +130,20 @@ def _get_analyzer():
 
 
 def parse_divide(divide_str):
-    """解析分块字符串，如 '4*6' -> (4, 6)"""
-    try:
-        parts = divide_str.strip().split("*")
-        if len(parts) != 2:
-            raise ValueError("分块字符串格式错误，应为 '行*列'，如 '4*6'")
-        rows = int(parts[1])
-        cols = int(parts[0])
-        if rows <= 0 or cols <= 0:
-            raise ValueError("行和列必须为正整数")
-        return rows, cols
-    except Exception as e:
-        raise ValueError(f"分块字符串解析失败: {e}")
+    """Legacy input is rows * columns, in the same order as the map controls."""
+    parts = str(divide_str).replace("×", "*").split("*")
+    if len(parts) != 2:
+        raise ValueError("分块格式应为 行*列，如 3*5")
+    return grid_shape(*parts)
+
+
+def request_grid(data):
+    if "rows" in data or "cols" in data:
+        shape = grid_shape(data.get("rows"), data.get("cols"))
+        if data.get("divide") and parse_divide(data["divide"]) != shape:
+            raise ValueError("行列数与分块字符串不一致")
+        return shape
+    return parse_divide(data.get("divide", ""))
 
 
 def parse_start_point(start_point_str, rows, cols, default=(0, 0)):
@@ -203,10 +206,12 @@ def save_output_image(fig, prefix="img"):
     filename = f"{prefix}_{timestamp}_{unique_id}.png"
     filepath = os.path.join(OUTPUT_FOLDER, filename)
 
-    fig.savefig(filepath, dpi=150, bbox_inches="tight", facecolor="white")
+    # The extent was fixed by the caller. Tight bounding boxes change pixel registration.
     import matplotlib.pyplot as plt
-
-    plt.close(fig)
+    try:
+        fig.savefig(filepath, dpi=fig.dpi, transparent=True, pad_inches=0)
+    finally:
+        plt.close(fig)
 
     # 返回相对URL路径
     return f"/static/output/{filename}"
@@ -253,68 +258,70 @@ def get_task_record(task_id):
         return TASKS.get(task_id)
 
 
-def _inject_real_elevation(terrain_data, bounds, rows, cols):
-    """混合方案: 用真实DEM高程覆盖AI猜测的高程值
-
-    Args:
-        terrain_data: AI返回的地形要素列表 (含ID, 高程, 坡度, 类型等)
-        bounds: {"north", "south", "east", "west"} 区域经纬度边界
-        rows, cols: 网格行/列数
-
-    Returns:
-        修改后的terrain_data (原地修改)
-    """
-    north = bounds["north"]
-    south = bounds["south"]
-    east = bounds["east"]
-    west = bounds["west"]
-
-    # 每格中心经纬度
-    points = []
-    for r in range(rows):
-        for c in range(cols):
-            lat = north - (r + 0.5) * (north - south) / rows
-            lon = west + (c + 0.5) * (east - west) / cols
-            points.append((lat, lon))
-
-    logging.info(f"[DEM注入] 获取 {len(points)} 个格心的真实高程...")
+def _inject_real_elevation(terrain_data, bounds, rows, cols, cells=None):
+    points = [cell["center"] for cell in cells] if cells else grid_centers(bounds, rows, cols)
     elevs = _fetch_elevations(points)
     if elevs is None or len(elevs) != len(points):
-        logging.warning("[DEM注入] 高程获取失败, 保持AI判读值")
-        return terrain_data
-
-    # 构建块ID → 真实高程映射
-    elev_by_block = {}
-    for r in range(rows):
-        for c in range(cols):
-            bid = r * cols + c + 1
-            elev_by_block[bid] = elevs[r * cols + c]
-
-    # 覆盖 terrain_data 中的高程字段
+        return
+    heights = {}
+    for i, value in enumerate(elevs):
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            heights[i+1] = value
+            if cells:
+                cells[i]["elevation_m"] = value
     for item in terrain_data:
-        bid = item.get("ID")
-        if bid is not None and bid in elev_by_block:
-            item["高程"] = f"{elev_by_block[bid]:.0f}m"
-
-    real_range = f"{min(elevs):.0f}~{max(elevs):.0f}m"
-    logging.info(f"[DEM注入] 已替换 {len(elev_by_block)} 个块的高程为真实DEM数据 (范围 {real_range})")
-    return terrain_data
+        if item["ID"] in heights:
+            item["高程"] = f'{heights[item["ID"]]:.0f}m'
 
 
-def _run_terrain_analysis(analyzer_local, assessor_local, planner_local, image_path, rows, cols, progress_callback=None, bounds=None):
-    """AI分析→(可选DEM注入)→威胁评估→关键点检测管道"""
-    terrain_data = analyzer_local.analyze_terrain(
-        image_path=image_path, rows=rows, cols=cols,
-        max_workers=analyzer_local.max_workers,
-        progress_callback=progress_callback,
-    )
-    # 【混合方案】用真实DEM高程覆盖AI猜测值
+def _run_terrain_analysis(analyzer_local, assessor_local, planner_local, image_path, rows, cols,
+                          progress_callback=None, bounds=None, cells=None):
+    options = {}
+    skipped = {cell["id"] for cell in cells or [] if cell["missing"]}
     if bounds:
-        terrain_data = _inject_real_elevation(terrain_data, bounds, rows, cols)
-    df, unique_x, unique_y = assessor_local.assess_terrain(terrain_data)
+        left, top, right, bottom = projected_bounds(bounds, 0)
+        with Image.open(image_path) as source:
+            # Correct the two ground resolutions independently after pixel rounding.
+            resolution = _compute_scale((bounds["north"]+bounds["south"])/2, 0)
+            options.update(scale=resolution*(right-left)/source.width,
+                           scale_y=resolution*(bottom-top)/source.height,
+                           skip_ids=skipped)
+    records = analyzer_local.analyze_terrain(
+        image_path=image_path, rows=rows, cols=cols, max_workers=analyzer_local.max_workers,
+        progress_callback=progress_callback, **options)
+    terrain_data = []
+    for item in records:
+        bid = item.get("ID")
+        if not isinstance(bid, int) or not 1 <= bid <= rows*cols or bid in skipped:
+            continue
+        # A malformed result only invalidates its own observation.
+        if not all(isinstance(item.get(k), str) for k in ("类型", "坡度", "威胁等级")):
+            continue
+        terrain_data.append({**item, "备注": str(item.get("备注") or "")})
+    if bounds and terrain_data:
+        _inject_real_elevation(terrain_data, bounds, rows, cols, cells)
+    valid = []
+    for item in terrain_data:
+        try:
+            height = float(str(item.get("高程", "")).removesuffix("m"))
+        except ValueError:
+            continue
+        if math.isfinite(height):
+            valid.append({**item, "高程": f"{height}m"})
+    df, unique_x, unique_y = assessor_local.assess_terrain(valid, grid_shape=(rows, cols))
     threat_matrix = assessor_local.build_threat_matrix(df, unique_x, unique_y)
     keypoints = planner_local.detect_keypoints(threat_matrix)
-    return terrain_data, df, unique_x, unique_y, threat_matrix, keypoints
+    return valid, df, unique_x, unique_y, threat_matrix, keypoints
+
+
+def _route(planner_local, matrix, start, keypoints):
+    if not np.isfinite(matrix[start]) or not keypoints:
+        return None, 0
+    points = [start] + [p for p in keypoints if p != start]
+    if len(points) == 1:
+        return [start], 0
+    best_path, length = planner_local.ACO_TSP(points, ant_num=50, max_iter=200).run()
+    return [points[idx] for idx in best_path], float(length)
 
 
 def build_threat_result(task_id, filename, img_width, img_height, rows, cols, start_point, bounds=None):
@@ -345,21 +352,29 @@ def build_threat_result(task_id, filename, img_width, img_height, rows, cols, st
     _, df, _, _, threat_matrix, keypoints = _run_terrain_analysis(
         analyzer_local, assessor_local, planner_local, filename, rows, cols,
         progress_callback=inline_progress_callback,
-        bounds=bounds,
+        bounds=bounds, cells=payload.get("cells"),
     )
 
     logging.info(f"AI分析完成，识别到 {len(df)} 个地形要素")
     df_lookup = build_threat_df_lookup(df)
+    cells = payload.get("cells", [])
+    for cell in cells:
+        rc = (cell["row"], cell["col"])
+        matched = df_lookup.get(rc)
+        cell["score"] = None
+        if matched is None:
+            cell["missing"] = cell["missing"] or "判读缺失"
+        else:
+            cell["cover"] = str(matched["类型"])
+            cell["score"] = float(threat_matrix[rc])
 
     patrol_points = []
     for idx, (row, col) in enumerate(keypoints):
         block_row = row
         block_col = col
         threat_score = float(threat_matrix[row, col])
-        block_width = img_width // cols
-        block_height = img_height // rows
-        pixel_x = int(block_col * block_width + block_width // 2)
-        pixel_y = int(block_row * block_height + block_height // 2)
+        left, top, right, bottom = pixel_box(img_width, img_height, rows, cols, row, col)
+        pixel_x, pixel_y = int((left+right)//2), int((top+bottom)//2)
         pixel_coords = [pixel_x, pixel_y]
         block_position = f"区块({int(block_row)}, {int(block_col)})"
 
@@ -372,6 +387,7 @@ def build_threat_result(task_id, filename, img_width, img_height, rows, cols, st
         patrol_points.append(
             {
                 "rank": idx + 1,
+                "row": int(row), "col": int(col), "cell_id": int(row*cols+col+1),
                 "block": f"({block_row}, {block_col})",
                 "threat_score": threat_score,
                 "pixel_coords": pixel_coords,
@@ -393,16 +409,9 @@ def build_threat_result(task_id, filename, img_width, img_height, rows, cols, st
     logging.info(f"热力图生成完成: {heatmap_url}")
     update_task_record(task_id, progress="热力图生成完成", progress_percent=90)
 
-    path_coords = None
-    best_path_length = 0
+    path_coords, best_path_length = _route(planner_local, threat_matrix, start_point, keypoints)
     pathmap_url = ""
-    if keypoints:
-        update_task_record(task_id, progress="开始路径规划", progress_percent=92)
-        all_points = [start_point] + keypoints
-        aco = planner_local.ACO_TSP(all_points, ant_num=50, max_iter=200)
-        best_path, best_len = aco.run()
-        path_coords = [all_points[idx] for idx in best_path]
-        best_path_length = float(best_len)
+    if path_coords:
         logging.info(f"路径规划完成: {len(path_coords)} 个点, 长度: {best_path_length:.2f}")
         update_task_record(task_id, progress="路径规划完成，正在生成路径图", progress_percent=94)
         fig_path = planner_local.get_pure_pathmap(threat_matrix, path_coords, output_size)
@@ -412,7 +421,10 @@ def build_threat_result(task_id, filename, img_width, img_height, rows, cols, st
 
     return {
         "success": True,
-        "threat_matrix": threat_matrix.astype(float).tolist(),
+        "bounds": bounds, "rows": rows, "cols": cols, "cells": cells,
+        "start_point": json_safe_point(start_point), "snapshot_id": task_id,
+        "threat_matrix": [[float(v) if np.isfinite(v) else None for v in row]
+                          for row in threat_matrix],
         "patrol_points": patrol_points,
         "matrix_shape": [int(threat_matrix.shape[0]), int(threat_matrix.shape[1])],
         "image_size": [int(img_width), int(img_height)],
@@ -569,12 +581,8 @@ def get_heatmap():
                 or "0,0"
             )
             start_point = parse_start_point(start_point_str, rows, cols)
-            all_points = [start_point] + keypoints
-            aco = planner.ACO_TSP(all_points, ant_num=50, max_iter=200)
-            best_path, best_len = aco.run()
-            path_coords = [all_points[idx] for idx in best_path]
-            best_path_length = float(best_len)
-            logging.info(f"路径规划: {len(path_coords)} 点, 长度: {best_path_length:.2f}")
+            path_coords, best_path_length = _route(planner, threat_matrix, start_point, keypoints)
+            logging.info(f"路径规划: {len(path_coords or [])} 点, 长度: {best_path_length:.2f}")
 
         output_size = (img_width, img_height)
         fig = planner.get_pure_heatmap(threat_matrix, output_size)
@@ -635,14 +643,7 @@ def get_pathmap():
         logging.info(f"检测到 {len(keypoints)} 个关键点")
 
         # 3. 路径规划
-        path_coords = None
-        best_len = 0
-
-        if keypoints:
-            all_points = [(0, 0)] + keypoints
-            aco = planner.ACO_TSP(all_points, ant_num=50, max_iter=200)
-            best_path, best_len = aco.run()
-            path_coords = [all_points[idx] for idx in best_path]
+        path_coords, best_len = _route(planner, threat_matrix, (0, 0), keypoints)
 
         # 4. 生成路径规划图（不扩展到原图尺寸，只需要与矩阵尺寸匹配）
         fig = planner.get_heatmap_figure(threat_matrix, path_coords)
@@ -1183,7 +1184,7 @@ def _build_contour_image(x_start, y_start, zoom, cols, rows):
         raise RuntimeError("无法获取采样高程")
 
     grid = np.array(elevs, dtype=float).reshape((ny, nx))
-    big = ndi_zoom(grid, (256 / ny, 256 / nx), order=1)
+    big = ndi_zoom(grid, (256 / ny, 256 / nx), order=1, grid_mode=True, mode="nearest")
     vmin = np.floor(grid.min() / 10) * 10
     vmax = np.ceil(grid.max() / 10) * 10
 
@@ -1200,7 +1201,7 @@ def _build_contour_image(x_start, y_start, zoom, cols, rows):
 
     fig = plt.figure(figsize=(total_w / 100, total_h / 100), dpi=100)
     ax = fig.add_axes([0, 0, 1, 1])
-    ax.imshow(big, cmap="terrain", origin="upper", vmin=vmin, vmax=vmax, interpolation="bicubic")
+    ax.imshow(big, cmap="terrain", origin="upper", aspect="auto", vmin=vmin, vmax=vmax, interpolation="bicubic")
     cs = ax.contour(big, levels=levels, colors="k", linewidths=0.6, alpha=0.8)
     ax.clabel(cs, inline=True, fontsize=6, fmt="%d")
     ax.axis("off")
@@ -1211,37 +1212,6 @@ def _build_contour_image(x_start, y_start, zoom, cols, rows):
     buf.seek(0)
     img = Image.open(buf).convert("RGB")
     return img
-
-
-def _stitch_map_tiles(north, south, east, west, zoom, tile_source):
-    """按经纬度边界下载/构造瓦片拼接图, 返回 PIL Image"""
-    x_min, y_top = _lat_lon_to_tile(north, west, zoom)
-    x_max, y_bot = _lat_lon_to_tile(south, east, zoom)
-    tile_cols = x_max - x_min + 1
-    tile_rows = y_bot - y_top + 1
-    if tile_cols > 10 or tile_rows > 10:
-        raise ValueError(f"区域过大 ({tile_cols}x{tile_rows} 瓦片), 请放大后重试")
-
-    x_start, y_start = x_min, y_top
-
-    if tile_source == "demcontour":
-        return _build_contour_image(x_start, y_start, zoom, tile_cols, tile_rows), x_start, y_start
-
-    canvas = Image.new("RGB", (tile_cols * TILE_SIZE, tile_rows * TILE_SIZE), (128, 128, 128))
-    logging.info(f"下载瓦片: {tile_cols}x{tile_rows}, zoom={zoom}, source={tile_source}")
-
-    for r in range(tile_rows):
-        for c in range(tile_cols):
-            url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{y_top + r}/{x_min + c}"
-            req = urllib.request.Request(url, headers={"User-Agent": "TerraiNav/1.0"})
-            try:
-                with urllib.request.urlopen(req, timeout=30, context=_SSL_CTX) as resp:
-                    data = resp.read()
-                tile = Image.open(io.BytesIO(data)).convert("RGB")
-                canvas.paste(tile, (c * TILE_SIZE, r * TILE_SIZE))
-            except Exception as e:
-                logging.warning(f"瓦片下载失败 ({x_min + c},{y_top + r}): {e}")
-    return canvas, x_start, y_start
 
 
 def _inspection_tile(zoom, x, y):
@@ -1267,8 +1237,8 @@ def inspection_snapshot():
             return jsonify(error="请先在模型配置中测试连接，再启用地表识别"), 400
         classify = analyzer.classify_land_cover
     try:
-        result = snapshot(data, int(data["zoom"]), int(data["rows"]), int(data["cols"]),
-                          _inspection_tile, _fetch_elevations, classify)
+        rows, cols = request_grid(data)
+        result = snapshot(data, int(data["zoom"]), rows, cols, _inspection_tile, _fetch_elevations, classify)
     except (ValueError, KeyError, TypeError, OverflowError) as exc:
         return jsonify(error=str(exc)), 400
     return jsonify(result)
@@ -1283,7 +1253,7 @@ def analyze_map_region():
     """
     try:
         data = request.get_json(force=True)
-        if not data:
+        if not isinstance(data, dict):
             return jsonify({"success": False, "error": "请提供JSON请求体"}), 400
 
         north = float(data.get("north", 0))
@@ -1291,28 +1261,23 @@ def analyze_map_region():
         east = float(data.get("east", 0))
         west = float(data.get("west", 0))
         zoom = int(data.get("zoom", 16))
-        divide = str(data.get("divide", "")).strip()
-        start_point_str = str(data.get("start_point", "1,1")).strip()
+        rows, cols = request_grid(data)
+        start_point_str = str(data.get("start_point", "0,0")).strip()
         tile_source = str(data.get("tile_source", "esri")).strip()
 
-        analyzer_local = _get_analyzer()
-        if analyzer_local is None:
-            return jsonify({"success": False, "error": "请先调用 /api/init 初始化API"}), 400
-        if not divide:
-            return jsonify({"success": False, "error": "分块参数不能为空"}), 400
-        if north <= south or east <= west:
-            return jsonify({"success": False, "error": "经纬度边界无效"}), 400
-
-        rows, cols = parse_divide(divide)
         start_point = parse_start_point(start_point_str, rows, cols)
+        with _analyzers_lock:
+            analyzer_local = _analyzers.get(request.headers.get("X-Session-Token"))
+        if analyzer_local is None:
+            return jsonify(success=False, error="请先在本次会话连接模型"), 400
 
         logging.info(f"地图区域分析: {north:.4f},{west:.4f} - {south:.4f},{east:.4f}, zoom={zoom}")
         logging.info(f"瓦片源: {tile_source}, 分块: {rows}x{cols}, 起点: {start_point}")
 
-        # 下载/构造拼接图
-        stitched_img, tile_x_start, tile_y_start = _stitch_map_tiles(
-            north, south, east, west, zoom, tile_source
-        )
+        bounds = dict(north=north, south=south, east=east, west=west)
+        stitched_img, cells = capture_region(
+            bounds, zoom, rows, cols, _inspection_tile,
+            surface=_build_contour_image if tile_source == "demcontour" else None)
         img_width, img_height = stitched_img.size
         image_path = os.path.join(UPLOAD_FOLDER, f"map_{uuid.uuid4().hex[:8]}.png")
         stitched_img.save(image_path)
@@ -1328,7 +1293,7 @@ def analyze_map_region():
             "rows": rows,
             "cols": cols,
             "start_point": start_point,
-            "bounds": {"north": north, "south": south, "east": east, "west": west},
+            "bounds": bounds, "cells": cells,
         }
         task_id, _ = create_task_record("analyze_map_region", payload)
         worker = threading.Thread(target=process_threat_task, args=(task_id,), daemon=True)
@@ -1336,6 +1301,8 @@ def analyze_map_region():
 
         return jsonify({"success": True, "task_id": task_id, "status": "pending"})
 
+    except (ValueError, TypeError, OverflowError) as e:
+        return jsonify(success=False, error=str(e)), 400
     except Exception as e:
         logging.error(f"地图区域分析失败: {e}")
         import traceback
@@ -1379,7 +1346,7 @@ def _generate_contour_tile_bytes(x, y, z):
         return buf.getvalue()
 
     grid = np.array(elevs, dtype=float).reshape((ny, nx))
-    big = ndi_zoom(grid, (256 / ny, 256 / nx), order=1)
+    big = ndi_zoom(grid, (256 / ny, 256 / nx), order=1, grid_mode=True, mode="nearest")
     vmin = np.floor(grid.min() / 10) * 10
     vmax = np.ceil(grid.max() / 10) * 10
     if vmax <= vmin:
@@ -1429,19 +1396,19 @@ def map_overlay():
         from scipy.ndimage import zoom as ndi_zoom
 
         nx, ny = 20, 20
-        pts = []
-        for j in range(ny):
-            for i in range(nx):
-                lat = north - (j + 0.5) * (north - south) / ny
-                lon = west + (i + 0.5) * (east - west) / nx
-                pts.append((lat, lon))
+        bounds = dict(north=north, south=south, east=east, west=west)
+        left, top, right, bottom = projected_bounds(bounds, zoom)
+        canvas_w, canvas_h = round(right-left), round(bottom-top)
+        if not (1 <= canvas_w <= 2560 and 1 <= canvas_h <= 2560):
+            return jsonify(success=False, error="等高线选区尺寸无效，请调整地图范围"), 400
+        pts = grid_centers(bounds, ny, nx)
 
         elevs = _fetch_elevations(pts)
         if elevs is None or len(elevs) < nx * ny:
             return jsonify({"success": False, "error": "无法获取高程数据"}), 500
 
         grid = np.array(elevs, dtype=float).reshape((ny, nx))
-        big = ndi_zoom(grid, (256 / ny, 256 / nx), order=1)
+        big = ndi_zoom(grid, (256 / ny, 256 / nx), order=1, grid_mode=True, mode="nearest")
         rng = grid.max() - grid.min()
         if rng <= 30: interval = 5
         elif rng <= 100: interval = 10
@@ -1449,21 +1416,18 @@ def map_overlay():
         else: interval = 50
         levels = np.arange(np.floor(grid.min() / 10) * 10, grid.max() + interval / 2, interval)
 
-        x_min, y_top = _lat_lon_to_tile(north, west, zoom)
-        x_max, y_bot = _lat_lon_to_tile(south, east, zoom)
-        canvas_w = (x_max - x_min + 1) * TILE_SIZE
-        canvas_h = (y_bot - y_top + 1) * TILE_SIZE
         dpi = 100
-        fig = plt.figure(figsize=(canvas_w / dpi, canvas_h / dpi), dpi=dpi)
+        size = np.nextafter(np.asarray((canvas_w, canvas_h), dtype=float) / dpi, np.inf)
+        fig = plt.figure(figsize=size, dpi=dpi)
         fig.patch.set_alpha(0)
         ax = fig.add_axes([0, 0, 1, 1])
         ax.set_facecolor((0, 0, 0, 0))
 
-        ax.imshow(big, cmap="terrain", alpha=0.35, origin="upper",
+        ax.imshow(big, cmap="terrain", alpha=0.35, origin="upper", aspect="auto",
                   vmin=np.floor(grid.min() / 10) * 10, vmax=np.ceil(grid.max() / 10) * 10,
                   extent=[0, canvas_w, canvas_h, 0], interpolation="bicubic")
-        cs = ax.contour(np.linspace(0, canvas_w, big.shape[1]),
-                        np.linspace(0, canvas_h, big.shape[0]),
+        cs = ax.contour((np.arange(big.shape[1])+.5)*canvas_w/big.shape[1],
+                        (np.arange(big.shape[0])+.5)*canvas_h/big.shape[0],
                         big, levels=levels, colors="#1a1a2e", linewidths=1.2, alpha=0.85)
         ax.clabel(cs, inline=True, fontsize=7, fmt="%d", colors="#1a1a2e")
         ax.axis("off")
@@ -1471,7 +1435,7 @@ def map_overlay():
         ax.set_ylim(canvas_h, 0)
 
         buf = io.BytesIO()
-        fig.savefig(buf, format="PNG", dpi=dpi, transparent=True, bbox_inches="tight", pad_inches=0)
+        fig.savefig(buf, format="PNG", dpi=dpi, transparent=True, pad_inches=0)
         plt.close(fig)
         buf.seek(0)
 
@@ -1487,6 +1451,8 @@ def map_overlay():
             "image_url": url,
             "bounds": {"north": north, "south": south, "east": east, "west": west},
         })
+    except (ValueError, KeyError, TypeError, OverflowError) as e:
+        return jsonify(success=False, error=str(e)), 400
     except Exception as e:
         logging.error(f"等高线叠加图生成失败: {e}")
         import traceback

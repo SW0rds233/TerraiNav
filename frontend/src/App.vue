@@ -1,7 +1,7 @@
 <template>
-  <div id="app" :class="{ 'app-bg': !isLoginPage }">
+  <div id="app" :class="{ 'app-bg': !isLoginPage && !isWorkbench }">
     <!-- 顶部导航栏 - 只在非登录页面显示 -->
-    <header v-if="!isLoginPage" class="app-header">
+    <header v-if="!isLoginPage && !isWorkbench" class="app-header">
       <!-- 左侧：Logo 和 系统名称 -->
       <div class="header-left">
         <div class="logo-container">
@@ -28,7 +28,7 @@
       </div>
     </header>
 
-    <main class="app-main" :class="{ 'login-page': isLoginPage }">
+    <main class="app-main" :class="{ 'login-page': isLoginPage, 'workbench-page': isWorkbench }">
       <!-- 路由视图区域：LoginView 或 DashboardView 将在这里显示 -->
       <router-view />
     </main>
@@ -49,6 +49,7 @@ const router = useRouter()
 const route = useRoute()
 const userStore = useUserStore()
 const loading = ref(false)
+const isWorkbench = computed(() => route.meta.workbench === true)
 
 // 计算属性：检查是否在登录页面
 const isLoginPage = computed(() => {
@@ -244,6 +245,7 @@ const logout = () => {
 }
 
 /* 登录页面样式 - 确保其不受 .app-bg 影响，使用自己的背景 */
+.app-main.workbench-page,
 .app-main.login-page {
   padding: 0;
   max-width: 100%;
