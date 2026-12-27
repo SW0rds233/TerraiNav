@@ -1,0 +1,235 @@
+/* A+ 地形视图与地图共用一个坐标框。图面、命中区和设施标记相互独立。 */
+.canvas { transform-origin: 0 0 }
+#field, #inspection { position: absolute }
+#field { pointer-events: none }
+#heat-modes, #layer-menu, .mapright, .mapleft, .legend, .zoom, .credits, .compass, #locator { z-index: 3 }
+#layer-menu { z-index: 5 }
+.mapright { display: flex; gap: 8px }
+#heat-modes {
+  display: flex;
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  height: 38px;
+  padding: 4px;
+  gap: 3px;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px #b6cee544, 0 4px 12px #0003;
+  background: #0d1626f5;
+}
+#heat-modes button { padding: 0 14px; border-radius: 5px; color: #d4deea; font-size: 13px; white-space: nowrap }
+#heat-modes button:is(:hover,[aria-pressed="true"]), #split[aria-pressed="true"] { color: var(--mint); background: #183744 }
+#heat-modes button[aria-pressed="true"] { font-weight: 600 }
+#split[aria-pressed="true"] .icon { color: var(--mint) }
+.palettes { border-top: 1px solid var(--line); display: grid; padding-top: 8px; gap: 4px }
+.palettes button { display: flex; align-items: center; gap: 8px; height: 32px; border-radius: 4px; padding: 0 5px; font-size: 13px }
+.palettes button[aria-pressed="true"] { color: var(--mint); background: var(--raised) }
+.palettes i { width: 64px; height: 9px; border-radius: 2px }
+.heat-screen .legend { padding: 8px 13px; gap: 11px; bottom: 13px }
+.heat-label { display: grid; line-height: 1.4 }
+.heat-label small { font-size: 11px }
+.gradient-key { display: grid; width: 175px; gap: 2px }
+.gradient-key i { height: 8px; border-radius: 2px; margin-inline: 4px 9px }
+.gradient-key div { display: flex; justify-content: space-between; font-size: 11px; color: #d9e5f2 }
+.heat-screen .legend .hatch { margin-left: 1px }
+.heat-screen .geo { color: #ecf6ff }
+.heat-screen.closeup #labels { opacity: .68 }
+.heat-screen.closeup .geo { font-size: 15px; letter-spacing: 1px }
+.heat-screen.closeup .geo:nth-child(3) { transform: translate(-144%,-56%); font-size: 17px }
+.heat-screen.closeup .geo:nth-child(7) { display: none }
+
+/* 连续视图默认收起网格。选区编号与分值始终按父格原始记录显示。 */
+#grid.thermal { box-shadow: 0 0 0 1px #b4dbf188, 0 9px 30px #0003 }
+#grid.thermal > button {
+  box-shadow: none;
+  background: transparent;
+  border-radius: 0;
+  cursor: zoom-in;
+}
+#grid.thermal button.gap, #inspection .no-data {
+  background: repeating-linear-gradient(135deg, #b2cdda41 0 1.5px, transparent 1.5px 9px), #112237ad;
+}
+#grid.thermal .issue-key { color: #e0eafa; padding: 3px 9px; border-radius: 4px; font-size: 13px; background: #101e32dd }
+#grid.thermal button:hover { outline: 1px solid #f2faffe0; outline-offset: -1px; background-color: #e9faff12 }
+#grid.thermal.segmented > button, #inspection.segmented .child { box-shadow: inset 0 0 0 .5px #e0f2fd8c }
+#grid.thermal button[aria-pressed="true"], #inspection {
+  outline: 2px solid #e9fcff;
+  outline-offset: -1px;
+  box-shadow: inset 0 0 0 2px #07152070, 0 3px 14px #0004;
+}
+#grid.thermal button[aria-pressed="true"]::after, #inspection::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: -2px;
+  --corner: linear-gradient(white,white);
+  background: var(--corner) left top, var(--corner) left bottom, var(--corner) right top, var(--corner) right bottom,
+              var(--corner) left top, var(--corner) left bottom, var(--corner) right top, var(--corner) right bottom;
+  background-size: 15px 4px,15px 4px,15px 4px,15px 4px,4px 15px,4px 15px,4px 15px,4px 15px;
+  background-repeat: no-repeat;
+}
+#grid.thermal .sample-value, .parent-mark, .refined {
+  pointer-events: none;
+  color: #f5faff;
+  background: #071626e8;
+  padding: 4px 9px;
+  font-size: 14px;
+  border-radius: 5px;
+  box-shadow: 0 2px 8px #0002;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+#grid.thermal .sample-value { display: none; align-items: center; gap: 8px }
+#grid.thermal .sample-value em { font-size: 12px; font-style: normal; color: #c1d5e9; padding-right: 7px; border-right: 1px solid #89a5c46b }
+#grid.thermal .sample-value em::before { content: "格 " }
+#grid.thermal .sample-value b { font-size: 17px }
+#grid.thermal button:is(.peak,:hover,:focus-visible,[aria-pressed="true"]) .sample-value,
+#grid.thermal.segmented .sample-value { display: flex }
+#grid.thermal button.peak:not([aria-pressed="true"]):not(:hover) .sample-value em { display: none }
+#grid.thermal button.peak:not([aria-pressed="true"]):not(:hover) .sample-value { background: #341c21df; gap: 6px }
+#grid.thermal button.peak:not([aria-pressed="true"]):not(:hover) .sample-value::before { content: ""; border-radius: 50%; width: 6px; height: 6px; background: #ffa886 }
+#grid.thermal .refined { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); font-size: 12px; color: #8affec }
+#grid.thermal .has-detail { outline: 1px dashed var(--mint); outline-offset: -1px }
+#grid.thermal button.has-detail:not(:hover):not(:focus-visible) .sample-value { display: none }
+#grid.thermal.no-heat button:not(:hover) .sample-value, #grid.thermal.no-heat .issue-key, #grid.thermal.no-heat .refined { display: none }
+#grid.thermal.no-heat button.gap { background: none }
+#grid.thermal button:focus-visible { outline: 3px solid var(--mint); outline-offset: -4px }
+
+/* 局部仍用同一张底图，设施贴着实际坐标，右栏矩阵按同一方向排列。 */
+#inspection {
+  display: grid;
+  grid-template-columns: repeat(var(--size),minmax(0,1fr));
+  grid-template-rows: repeat(var(--size),minmax(0,1fr));
+  box-shadow: 0 0 0 100vmax #04112359;
+}
+#inspection .no-data, .parent-mark { align-self: center; justify-self: center }
+#inspection .no-data { width: 100%; height: 100%; display: grid; place-content: center }
+.parent-mark { padding: 7px 12px; font-size: 15px }
+.parent-mark b { font-size: 22px; vertical-align: -1px }
+.child { color: white; font-weight: 600; font-size: 17px; position: relative; display: grid; place-items: center }
+.child span { display: none; background: #051629bd; box-shadow: 0 2px 7px #04132247; min-width: 32px; border-radius: 5px; padding: 1px 7px }
+.segmented .child span, .child:is(:hover,:focus-visible,[aria-pressed="true"]) span { display: block }
+.no-heat .child:not(:hover) span { display: none }
+.child:hover, .child:focus-visible { outline: 1px solid #fff; outline-offset: -1px }
+#inspection .child[aria-pressed="true"] { outline: 2px solid white; outline-offset: -1px; z-index: 1; box-shadow: inset 0 0 0 2px #09111e44 }
+#inspection .child[aria-pressed="true"] span { color: #09182a; background: white }
+.site {
+  position: absolute; pointer-events: none; z-index: 2;
+  transform: translate(-50%,-50%); width: 13px; height: 13px; border-radius: 50%;
+  border: 2px solid white; background: var(--base); box-shadow: 0 2px 5px #0005;
+}
+.site span { position: absolute; top: 50%; left: calc(100% + 7px); transform: translateY(-50%); font-size: 12px; font-weight: 600; background: #071929e6; border-radius: 4px; padding: 2px 6px; white-space: nowrap }
+.site.west span { right: calc(100% + 7px); left: auto }
+#locator { position: absolute; left: var(--gutter); bottom: 78px; padding: 5px; width: 136px; border-radius: 7px; background: #0d1929f5; box-shadow: 0 0 0 1px #b6cee544, 0 4px 16px #0004; color: #cee0f5; font-size: 12px }
+.locator-grid { display: block; position: relative; width: 100%; aspect-ratio: 480 / 345; margin-bottom: 5px; background: url("westlake.webp") 38.125% 72% / 200% 208.69565% no-repeat }
+.locator-grid::before { content: ""; position: absolute; inset: 0; background: linear-gradient(to right,#d9eefe4a 1px,transparent 1px) 0 0 / 20% 100%, linear-gradient(#d9eefe4a 1px,transparent 1px) 0 0 / 100% 33.3333% }
+.locator-grid i { position: absolute; width: 20%; height: 33.3333%; border: 2px solid var(--mint); background: #57e7d632 }
+
+/* 分隔线只裁切 Canvas，拖动不重算热图、格值或设施。 */
+#swipe {
+  position: absolute;
+  width: 2px;
+  z-index: 2;
+  background: white;
+  box-shadow: 0 1px 5px #0009;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+#swipe::before { content: ""; position: absolute; inset: 0 -6px; cursor: ew-resize; pointer-events: auto; touch-action: none }
+#swipe > span { position: absolute; top: 13px; left: 11px; background: #091828e8; color: white; font-size: 12px; padding: 3px 8px; border-radius: 4px; white-space: nowrap }
+#swipe > span:first-child { left: auto; right: 11px }
+#divider {
+  pointer-events: auto; touch-action: none; cursor: ew-resize; user-select: none;
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);
+  display: grid; place-items: center; width: 34px; height: 40px;
+  color: var(--base); background: white; border-radius: 10px; box-shadow: 0 3px 10px #0004;
+}
+#divider:hover, #divider:focus-visible { background: var(--mint); color: var(--base) }
+#divider .icon { width: 22px; height: 22px }
+
+/* 证据、细分和子格矩阵均在可滚动的右栏内。 */
+.zoom-actions, .resolutions { display: flex; gap: 9px; margin-top: 13px }
+.zoom-actions button, .resolutions button {
+  flex: 1; display: flex; align-items: center; justify-content: center;
+  background: var(--raised); border: 1px solid #31455f; gap: 6px;
+  height: 37px; font-size: 14px; border-radius: 6px;
+}
+.zoom-actions .emphasis, .resolutions button[aria-pressed="true"] { color: var(--mint); border-color: #347476; background: #10333e }
+.zoom-actions button:hover, .resolutions button:hover { border-color: var(--mint) }
+.patch-note { display: flex; align-items: center; justify-content: space-between; font-size: 12px; margin-top: 5px; color: var(--sub) }
+.resolutions { margin-top: 5px }
+.resolutions button { font-size: 16px; height: 40px }
+.resolutions small { font-size: 12px; margin-left: 3px }
+.resolutions button[aria-pressed="true"] small { color: #a6dfdb }
+.child-score { margin: 17px 0 8px; display: flex; align-items: center; justify-content: space-between }
+.child-score p.score { font-size: 38px }
+.child-facts { display: grid; gap: 5px; font-size: 13px; color: var(--sub); min-width: 111px }
+.child-facts span { display: flex; justify-content: space-between; gap: 10px }
+.child-facts b { color: var(--text) }
+.matrix { display: grid; grid-template-columns: repeat(var(--size), minmax(0,1fr)); gap: 5px }
+.matrix button {
+  height: 34px; font-size: 15px; font-weight: 600;
+  border-radius: 4px; color: white;
+  background: color-mix(in srgb,var(--sample) 38%,#0a192c);
+  box-shadow: inset 0 -3px color-mix(in srgb,var(--sample) 75%,#0a192c);
+}
+.matrix button:is(:hover,:focus-visible,[aria-pressed="true"]) { outline: 2px solid white; outline-offset: -2px; color: white }
+body[data-mode="terrain"] .review-body .section-title { justify-content: space-between }
+body[data-mode="terrain"] .review-body .section-title:first-of-type { margin-top: 12px }
+body[data-mode="terrain"] .review-body .section-title:not(.same) small:not(.tag) { font-size: 12px }
+body[data-mode="terrain"] .review-body .same { margin-top: 13px; padding-top: 10px }
+body[data-mode="terrain"] .crop { width: 84px }
+body[data-mode="terrain"] .review-body .evidence { padding-top: 15px }
+body[data-mode="terrain"] .pick { min-height: 54px }
+@media (max-height: 790px) {
+  .child-score { margin-top: 10px }
+  .child-score p.score { font-size: 32px }
+  .matrix button { height: 29px }
+  body[data-mode="terrain"] .review-body .section-title { margin-top: 9px }
+  body[data-mode="terrain"] .crop { width: 74px }
+  body[data-mode="terrain"] .review-body .hint { line-height: 1.5 }
+  body[data-mode="terrain"] .review-body .same { padding-top: 6px; margin-top: 10px }
+  .zoom-actions { margin-top: 10px }
+}
+@container (width < 925px) {
+  #measure { display: none }
+  #heat-modes button { padding-inline: 9px }
+  .mapright .tool, .heat-screen .mapleft .tool { padding-inline: 9px }
+  .scale { display: none }
+  .heat-screen .legend { bottom: 30px }
+  #locator { width: 110px; bottom: 93px }
+}
+@container (width < 730px) {
+  #heat-modes { top: 60px }
+  .heat-screen .mapright, .heat-screen .mapleft { top: 10px }
+  #locator, .heat-screen .compass { display: none }
+  .heat-screen .credits { right: 4px; bottom: 4px }
+  .heat-screen .legend { bottom: 34px; padding: 5px 8px; font-size: 12px }
+  .gradient-key { width: 138px }
+  .site span { display: none }
+}
+@container (width < 560px) {
+  #grid.thermal .sample-value { padding: 3px 5px }
+  #grid.thermal .sample-value b { font-size: 14px }
+  #grid.thermal .sample-value em { display: none }
+  #grid.thermal .refined { font-size: 11px; padding: 2px }
+  #grid.thermal .issue-key { padding: 2px 4px; font-size: 11px }
+  .child { font-size: 14px }
+}
+@media (max-width: 670px) {
+  .heat-screen .legend { bottom: 77px; max-width: calc(100% - 70px) }
+  .heat-screen .legend .hatch { display: none }
+  #heat-modes { left: var(--gutter); transform: none }
+  #heat-modes button { font-size: 12px; padding-inline: 6px }
+  .heat-screen .zoom { bottom: 138px }
+  #layer-menu { max-width: 70vw }
+  .heat-screen .mobile-panel { bottom: 37px }
+  header .trailing { top: 62px; right: 12px }
+  body[data-mode="terrain"] .mapright { right: 96px }
+  body[data-mode="terrain"] .mapright .icon { display: none }
+  .heat-screen .tool { padding-inline: 8px; font-size: 12px }
+  .heat-screen #area { max-width: 100px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+  .heat-screen #area .icon { display: none }
+  dialog { max-height: 90dvh }
+}
