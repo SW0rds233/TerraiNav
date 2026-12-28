@@ -82,7 +82,9 @@ class HangzhouRegistration(unittest.TestCase):
         def classify(block, prompt):
             if block["id"] in fail:
                 raise ValueError("模拟判读失败")
-            return [{"类型": "水域", "坡度": "4°", "高程": "10m", "威胁等级": "1级"}]
+            return [{"cover": {"value": "水域", "evidence": "右半格有水面"},
+                     "boundary": {"value": "多处", "evidence": "两侧均有水陆边线"},
+                     "features": {"value": "未见", "evidence": "水面无人工构筑物"}}]
 
         self.analyzer._call_api = classify
         with patch.object(api, "threading"):
@@ -93,7 +95,7 @@ class HangzhouRegistration(unittest.TestCase):
         task = response.json["task_id"]
         self.addCleanup(api.TASKS.pop, task, None)
         api.process_threat_task(task)
-        payload = self.client.get("/api/task_status/"+task).json
+        payload = self.client.get("/api/task_status/"+task, headers={"X-Session-Token": "hz"}).json
         self.assertEqual(payload["status"], "completed", payload["error"])
         return payload["result"]
 

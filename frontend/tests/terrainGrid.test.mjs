@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { regionCells, sample, verifyRegistration, routeCells } from '../src/components/dashboard/terrainGrid.ts'
+import { regionCells, sample, verifyRegistration, routeCells, reviewQueue, verifyEvidence } from '../src/components/dashboard/terrainGrid.ts'
 
 const bounds = { north: 30.278211153110348, south: 30.26777788528339,
   west: 120.12086391448976, east: 120.14313697814943 }
@@ -55,4 +55,50 @@ test('Valid zero, masked holes, raw scores and view interpolation stay distinct'
   assert.equal(sample(matrix, 0.5, 1, true), 75)
   assert.equal(sample([[0, null], [null, 100]], 0.99, 0.99), 0)
   assert.deepEqual(matrix, before)
+})
+
+
+function mixedReport() {
+  const tally = { success: 10, abstained: 3, failed: 1, not_requested: 1 }
+  const states = { success: 'complete', abstained: 'insufficient', failed: 'failed', not_requested: 'missing' }
+  return { ...result, image_size: [1000, 600], revision: 1, patrol_points: [{ cell_id: 1 }],
+    evidence: { version: 'evidence-v1', profile: 'surface', threshold: 50, counts: tally, model_counts: tally },
+    cells: cells.map(c => {
+      const status = c.score != null ? 'success' : c.id === 6 ? 'failed' : c.id === 7 ? 'not_requested' : 'abstained'
+      const facts = ['cover', 'boundary', 'features', 'elevation', 'slope'].map((key, i) => {
+        const state = i < 3 ? status : c.id === 1 ? 'failed' : 'success'
+        return { key, status: state, required: i < 3,
+          ...(state === 'success' ? { value: i < 3 ? '示例' : 0, evidence: '观测' } : { value: null, reason: '缺项' }),
+          ...(c.score != null && i === 1 ? { points: c.score } : {}) }
+      })
+      return { ...c, status, model_status: status, quality: c.id === 1 ? 'partial' : states[status],
+        observation_revision: 1, facts, pixel_window: [c.col, c.row, c.col + 1, c.row + 1].map(n => n * 200) }
+    }) }
+}
+
+test('Evidence queue keeps true zeroes and puts missing required fields before ancillary gaps', () => {
+  const report = mixedReport()
+  verifyEvidence(report, 'surface', 1)
+  assert.equal(report.cells[4].score, 0)
+  assert.deepEqual(reviewQueue(report).map(c => c.id), [6, 7, 8, 9, 10, 1])
+  assert.equal(report.cells[0].score, 100)
+  assert.equal(report.cells[0].id, 1)
+})
+
+test('Reject changed purpose, stale version, mismatched contributions, totals, pixels and candidates', () => {
+  const report = mixedReport()
+  assert.throws(() => verifyEvidence(report, 'shore', 1))
+  assert.throws(() => verifyEvidence(report, 'surface', 2))
+  for (const change of [
+    r => r.cells[4].facts[1].points++,
+    r => r.cells[0].facts[1].required = false,
+    r => r.cells[1].observation_revision = 2,
+    r => r.cells[2].pixel_window[0]++,
+    r => r.evidence.counts.failed++,
+    r => r.patrol_points[0].cell_id = 8,
+  ]) {
+    const copy = structuredClone(report)
+    change(copy)
+    assert.throws(() => verifyEvidence(copy, 'surface', 1))
+  }
 })

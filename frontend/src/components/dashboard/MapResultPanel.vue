@@ -1,75 +1,137 @@
 <template>
   <header class="tn-section tn-stack">
     <div class="tn-line">
-      <h2>格 {{ code(selected.id) }} · {{ selected.cover || '待核查' }}</h2>
-      <span class="tn-muted">第 {{ selected.row + 1 }} 行 {{ selected.col + 1 }} 列</span>
+      <h2>格 {{ code(selected.id) }} · {{ selected.cover || (relief ? '坡度' : '待核查') }}</h2>
+      <span class="tn-muted">{{ meta.label }}</span>
     </div>
-    <div class="tn-line tn-muted">
-      <span><DeskIcon name="layers" />{{ result.rows }} 行 × {{ result.cols }} 列</span>
-      <span>{{ selected.id === start ? '起点' : reason ? '候选巡查点' : '区域判读' }}</span>
+    <div class="tn-segments review-tabs" role="group" aria-label="分块与判读依据">
+      <button :aria-pressed="tab === 'detail'" @click="tab = 'detail'">本格依据</button>
+      <button :aria-pressed="tab === 'queue'" @click="tab = 'queue'">补查 {{ queue.length }}</button>
+      <button :aria-pressed="tab === 'all'" @click="tab = 'all'">清单 {{ result.cells.length }}</button>
     </div>
   </header>
-  <div class="tn-scroll">
-    <section class="tn-section tn-stack">
-      <div class="tn-cell-summary">
-        <div class="tn-crop" :style="cropStyle" role="img" aria-label="本格原始影像裁切" />
-        <div>
-          <small>待核查分</small>
-          <div><b class="tn-score">{{ score(selected) }}</b><small v-if="!selected.missing"> / 100</small></div>
-          <span :class="selected.missing ? 'tn-amber' : 'tn-mint'">
-            {{ selected.missing || '判读有效' }}
-          </span>
+  <div ref="scroll" class="tn-scroll">
+    <template v-if="tab === 'detail'">
+      <section class="tn-section tn-stack">
+        <div class="tn-cell-summary">
+          <div v-if="selected.image_digest" class="tn-crop" :style="cropStyle" role="img" aria-label="本格原图裁切" />
+          <div v-else class="tn-crop no-image">缺图</div>
+          <div>
+            <small>待核查分 · {{ selected.id === start ? '起点' : reason ? '候选点' : '格 ' + code(selected.id) }}</small>
+            <div><b class="tn-score">{{ score(selected) }}</b><small v-if="selected.score != null"> / 100</small></div>
+            <strong :style="{ color: qualityTypes[selected.quality].color }">{{ qualityTypes[selected.quality].label }}</strong>
+          </div>
         </div>
-      </div>
-      <div class="tn-line"><strong>格心高程</strong><span>{{ selected.elevation_m == null ? '未取得' : selected.elevation_m.toFixed(1) + ' m' }}</span></div>
-      <p v-if="reason" class="tn-muted">{{ reason }}</p>
-      <p v-else class="tn-muted">{{ selected.missing ? '不参与插值、排名和路径选点。' : '分数用于安排核查顺序，放大只查看已有影像。' }}</p>
-      <div class="tn-coords">{{ selected.center[0].toFixed(6) }}, {{ selected.center[1].toFixed(6) }}</div>
-      <div class="tn-pair">
-        <button class="tn-outline" @click="emit('focus', selected)"><DeskIcon name="search" />放大查看</button>
-        <button class="tn-outline" @click="emit('home')"><DeskIcon name="area" />返回全局</button>
-      </div>
-    </section>
-    <section>
-      <div class="tn-line tn-section">
-        <h3>分块清单 · {{ entries.length }}</h3>
+        <p :class="selected.score == null ? 'tn-amber' : 'tn-muted'">{{ selected.recommendation }}</p>
+        <button v-if="selected.retry && !archived" class="tn-primary" :disabled="retrying !== null || saving"
+          @click="emit('retry', selected)">
+          {{ retrying === selected.id ? '补查中…' : retryLabels[selected.retry] }}
+        </button>
+        <div class="tn-pair">
+          <button class="tn-outline" @click="emit('focus', selected)"><DeskIcon name="search" />放大查看</button>
+          <button class="tn-outline" @click="emit('home')"><DeskIcon name="area" />返回全局</button>
+        </div>
+      </section>
+      <section class="tn-section tn-stack">
+        <div class="tn-line"><h3>分项依据</h3><small>{{ selected.score == null ? '未评分，不参与选点' : '候选门槛 ≥ ' + meta.threshold + ' 分' }}</small></div>
+        <div class="fact" v-for="f in facts" :key="f.key">
+          <div class="tn-line">
+            <span>{{ f.label }}</span>
+            <strong :class="{ 'tn-amber': f.status !== 'success' }">{{ value(f) }}
+              <span class="tn-mint" v-if="f.points != null"> +{{ f.points }} / {{ f.maximum }}</span>
+            </strong>
+          </div>
+          <p class="tn-muted">{{ f.reason || f.evidence }}</p>
+          <small v-if="f.samples_m">西 {{ f.samples_m.west }} · 东 {{ f.samples_m.east }} · 北 {{ f.samples_m.north }} · 南 {{ f.samples_m.south }} m</small>
+        </div>
+        <p class="tn-muted">{{ relief ? '坡度按 40° 折算为 100 分，超过 40° 封顶。' : '主类与两项线索均须有依据。高程和坡度仅供参考。' }}分值仅用于初查排序。</p>
+        <p v-if="reason" class="tn-mint">{{ reason }}</p>
+      </section>
+      <details class="tn-section" :key="selected.id">
+        <summary>来源与版本 · v{{ result.revision }}</summary>
+        <div class="tn-stack tn-muted">
+          <div>
+            <p>{{ meta.source }} · z{{ meta.zoom }}</p>
+            <p>格心 {{ selected.center[0].toFixed(6) }}, {{ selected.center[1].toFixed(6) }}</p>
+            <p>像素窗口 {{ selected.pixel_window.join(' / ') }}</p>
+            <p>取图时间 {{ new Date(selected.captured_at).toLocaleString() }}</p>
+            <p v-if="!relief">影像拍摄时间 {{ meta.imagery_date || '未知' }}</p>
+            <p v-if="selected.image_digest">图像指纹 {{ selected.image_digest.slice(0, 16) }}…</p>
+          </div>
+          <div>
+            <p>高程来源 {{ meta.dem_source }} · {{ meta.dem_sample_m }} m</p>
+            <p v-if="!relief">{{ meta.model }} · {{ meta.prompt_version }}</p>
+            <p>{{ relief ? '仅计算高程，未调用视觉模型。' : '全区模型判读有效 ' + meta.model_counts.success + ' 格，拒判 ' + meta.model_counts.abstained + ' 格，失败 ' + meta.model_counts.failed + ' 格，未请求 ' + meta.model_counts.not_requested + ' 格。' }}</p>
+            <p>{{ meta.version }} · 本格更新于 v{{ selected.observation_revision }}</p>
+          </div>
+        </div>
+      </details>
+    </template>
+    <template v-else>
+      <div v-if="tab === 'all'" class="tn-line tn-section">
+        <h3>按核查分排序</h3>
         <button @click="onlyKeys = !onlyKeys">{{ onlyKeys ? '查看全部' : '只看候选点' }}</button>
       </div>
-      <p class="tn-section tn-muted" v-if="!entries.length">本次没有可用的候选点。</p>
+      <p v-else class="tn-section tn-muted">{{ queue.length ? '先列出未评分分块，再列出辅助资料不全的分块。' : '当前没有需要补查的分块。' }}</p>
+      <p class="tn-section tn-muted" v-if="tab === 'all' && !entries.length">本次没有达到条件的候选点。</p>
       <ul class="tn-list">
         <li v-for="cell in entries" :key="cell.id">
-          <button :aria-pressed="cell.id === selected.id" @click="emit('select', cell)">
+          <button :aria-pressed="cell.id === selected.id" @click="tab = 'detail'; emit('select', cell)">
             <span class="tn-order">{{ code(cell.id) }}</span>
             <span class="tn-identity">
-              <strong>{{ cell.cover || cell.missing || '未分类' }}</strong>
-              <small>{{ cell.id === start ? '起点' : keys.has(cell.id) ? '候选巡查点' : '第 ' + (cell.row + 1) + ' 行 ' + (cell.col + 1) + ' 列' }}</small>
+              <strong>{{ cell.cover || (relief ? '坡度' : '未分类') }} · {{ qualityTypes[cell.quality].label }}</strong>
+              <small>{{ tab === 'queue' ? cell.facts.find(f => f.status === 'failed' || f.status === 'abstained')?.reason || cell.missing
+                : cell.id === start ? '起点' : keys.has(cell.id) ? '候选巡查点' : '第 ' + (cell.row + 1) + ' 行 ' + (cell.col + 1) + ' 列' }}</small>
             </span>
             <strong :class="{ 'tn-amber': cell.missing }">{{ score(cell) }}</strong>
           </button>
         </li>
       </ul>
-    </section>
+    </template>
   </div>
   <footer class="tn-section tn-stack">
-    <p class="tn-muted">候选巡查点 {{ keys.size }} 处 · {{ saved }}</p>
+    <p class="tn-muted" role="status">候选 {{ keys.size }} 处 · {{ retrying ? '正在补查格 ' + code(retrying) : saved }}</p>
     <button class="tn-primary" @click="emit('route')"><DeskIcon name="route" />查看路线与导出</button>
   </footer>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import DeskIcon from './DeskIcon.vue'
-import type { TerrainCell, TerrainResult } from './terrainGrid'
+import { reviewQueue, qualityTypes, type AnalyzedCell, type Fact, type TerrainResult } from './terrainGrid'
 import { service } from './terrainService'
-const props = defineProps<{ result: TerrainResult; selected: TerrainCell; start: number; saved: string }>()
-const emit = defineEmits<{ select: [cell: TerrainCell]; focus: [cell: TerrainCell]; home: []; route: [] }>()
+const props = defineProps<{
+  result: TerrainResult; selected: AnalyzedCell; start: number; saved: string
+  archived: boolean; retrying: number | null; saving: boolean
+}>()
+const emit = defineEmits<{
+  select: [cell: AnalyzedCell]; focus: [cell: AnalyzedCell]; retry: [cell: AnalyzedCell]; home: []; route: []
+}>()
 const code = (id: number) => String(id).padStart(2, '0')
-const score = (cell: TerrainCell) => cell.score?.toFixed(1).replace(/\.0$/, '') ?? '—'
+const score = (cell: AnalyzedCell) => cell.score?.toFixed(1).replace(/\.0$/, '') ?? '—'
+const retryLabels = { image: '补取本格影像并判读', model: '重试本格判读', dem: '补取本格高程' }
+const tab = ref<'detail' | 'all' | 'queue'>('detail')
+const scroll = ref<HTMLElement>()
+function showDetail() {
+  tab.value = 'detail'
+  scroll.value?.scrollTo(0, 0)
+}
+defineExpose({ showDetail })
+watch(tab, () => scroll.value?.scrollTo(0, 0))
+const meta = computed(() => props.result.evidence)
+const relief = computed(() => meta.value.profile === 'relief')
+const facts = computed(() => props.selected.facts.filter(f => !relief.value || f.key === 'elevation' || f.key === 'slope'))
+const queue = computed(() => reviewQueue(props.result))
 const onlyKeys = ref(false)
 const keys = computed(() => new Set(props.result.patrol_points.map(p => p.cell_id)))
 const reason = computed(() => props.result.patrol_points.find(p => p.cell_id === props.selected.id)?.threat_reason)
-const entries = computed(() => props.result.cells.filter(c => !onlyKeys.value || keys.value.has(c.id))
-  .sort((a, b) => (b.score ?? -1) - (a.score ?? -1)))
+const entries = computed(() => tab.value === 'queue' ? queue.value : props.result.cells
+  .filter(c => !onlyKeys.value || keys.value.has(c.id)).sort((a, b) => (b.score ?? -1) - (a.score ?? -1)))
+function value(f: Fact) {
+  if (f.status !== 'success') return { abstained: '拒判', not_requested: '未请求', failed: '失败' }[f.status]
+  if (typeof f.value === 'number') return f.value.toFixed(1) + (f.key === 'slope' ? '°' : ' m')
+  return f.secondary ? f.value + ' / ' + f.secondary : f.value
+}
 const cropStyle = computed(() => {
   const { rows, cols, image_size: [w, h] } = props.result
   const { row, col } = props.selected
@@ -79,3 +141,12 @@ const cropStyle = computed(() => {
     aspectRatio: String(w * rows / (h * cols)) }
 })
 </script>
+
+
+<style scoped>
+.review-tabs button { padding-inline: 4px; font-size: 12px; }
+.no-image { display: grid; place-items: center; height: 76px; background: var(--raised); color: var(--muted); }
+.fact .tn-muted { margin-top: 2px; }
+.fact strong { font-weight: 550; }
+.fact .tn-mint { display: inline-block; min-width: 58px; text-align: right; }
+</style>

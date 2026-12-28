@@ -2,8 +2,9 @@
   <form class="tn-stack" @submit.prevent="connect">
     <div class="tn-line">
       <h3>模型连接</h3>
-      <span class="tn-status" v-if="session">会话已保存</span>
+      <span class="tn-status" v-if="session">已有会话</span>
     </div>
+    <p class="tn-muted">连接时只检查文本请求。首批判读返回后，可在证据面板核对图像能力。</p>
     <label>服务商
       <select v-model="provider" @change="changeProvider">
         <option value="dashscope">阿里云百炼</option><option value="deepseek">DeepSeek</option>
@@ -29,7 +30,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import axios from 'axios'
-import { service, failure } from './terrainService'
+import { service, failure, accountHeaders } from './terrainService'
 
 const PROVIDER_PRESETS: Record<string, { baseUrl: string; models: string[] }> = {
   dashscope: { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', models: ['qwen3.6-plus', 'qwen-vl-max', 'qwen-vl-plus'] },
@@ -63,7 +64,7 @@ async function connect() {
   error.value = message.value = ''
   connecting.value = true
   try {
-    const { data } = await axios.post(service + '/api/init', payload, { timeout: 60000, signal: controller.signal })
+    const { data } = await axios.post(service + '/api/init', payload, { headers: accountHeaders(), timeout: 60000, signal: controller.signal })
     if (!data.success || !data.session_token) throw new Error(data.error || '未取得会话')
     if (url.value !== payload.base_url || key.value !== payload.api_key ||
         (model.value === 'custom-model' ? other.value : model.value) !== payload.model ||

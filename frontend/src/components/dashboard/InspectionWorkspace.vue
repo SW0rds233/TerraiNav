@@ -198,6 +198,7 @@ import axios from 'axios'
 import WorkbenchShell from './WorkbenchShell.vue'
 import DeskIcon from './DeskIcon.vue'
 import LayerPicker from './LayerPicker.vue'
+import { accountHeaders } from './terrainService'
 import InspectionMap from './InspectionMap.vue'
 import FacilityPicker from './FacilityPicker.vue'
 import { containingCell, facilityStop, locateFacilities, type Facility, type Bounds, type Snapshot, type LocatedFacility } from './facilities'
@@ -443,7 +444,7 @@ async function capture(sameRegion: boolean) {
     const [result, registry] = await Promise.all([
       axios.post<Snapshot>(base + '/api/inspection_snapshot', request, {
         signal: controller.signal, timeout: 480000,
-        headers: { 'X-Session-Token': localStorage.getItem('terrainav_session_token') || '' },
+        headers: { ...accountHeaders(), 'X-Session-Token': localStorage.getItem('terrainav_session_token') || '' },
       }),
       runs.get<Facility[]>('facilities', { signal: controller.signal }),
     ])

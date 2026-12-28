@@ -4,13 +4,70 @@ import type { Cell, Position } from './inspectionPlan'
 export type Viewport = Bounds & { zoom: number }
 export type TerrainCell = Cell & { score: number | null }
 export type Scores = (number | null)[][]
+export type Profile = 'surface' | 'shore' | 'relief'
+export type Decision = 'success' | 'abstained' | 'failed' | 'not_requested'
+export type Retry = 'image' | 'dem' | 'model'
+
+export const qualityTypes = {
+  complete: { label: '资料齐备', color: '#2abad0' },
+  partial: { label: '辅助项缺失', color: '#8b9cf9' },
+  insufficient: { label: '证据不足', color: '#ffbf55' },
+  failed: { label: '处理失败', color: '#ec7089' },
+  missing: { label: '缺图', color: '#8796ab' },
+} as const
+export type Quality = keyof typeof qualityTypes
+export interface Fact {
+  key: 'cover' | 'boundary' | 'features' | 'elevation' | 'slope'
+  label: string
+  source: string
+  status: Decision
+  required: boolean
+  value: number | string | null
+  secondary?: string
+  evidence: string
+  reason: string
+  maximum?: number
+  points?: number
+  samples_m?: { west: number; east: number; north: number; south: number }
+}
+export type AnalyzedCell = TerrainCell & {
+  status: Decision
+  model_status: Decision
+  quality: Quality
+  retry: Retry | null
+  recommendation: string
+  facts: Fact[]
+  pixel_window: [number, number, number, number]
+  captured_at: string
+  image_digest: string | null
+  observation_revision: number
+  slope_deg: number | null
+}
+export interface Evidence {
+  version: string
+  profile: Profile
+  label: string
+  threshold: number
+  counts: Record<Decision, number>
+  model_counts: Record<Decision, number>
+  source: string
+  zoom: number
+  captured_at: string
+  imagery_date: string | null
+  dem_source: string
+  dem_sample_m: number
+  model: string | null
+  prompt_version: string | null
+}
 export interface TerrainResult {
   snapshot_id: string
+  revision: number
+  evidence: Evidence
   bounds: Bounds
   rows: number
   cols: number
   start_point: [number, number]
-  cells: TerrainCell[]
+  cells: AnalyzedCell[]
   image_size: [number, number]
   threat_matrix: Scores
   patrol_points: { cell_id: number; threat_reason: string; rank: number }[]
@@ -90,4 +147,57 @@ export function verifyRegistration(result: TerrainResult, request: Bounds & {
         result.threat_matrix[r]?.[c] == null)) {
     throw new Error('返回的选区、网格或路径与请求不符，已停止加载该图层。')
   }
+}
+
+// Check the provenance and null mask before replacing a usable result.
+// A score of zero is valid and must remain distinguishable from no decision.
+export function verifyEvidence(result: TerrainResult, profile: Profile, revision: number) {
+  const meta = result.evidence
+  if (!meta || meta.version !== 'evidence-v1' || meta.profile !== profile ||
+      !['surface', 'shore', 'relief'].includes(profile) || !Number.isFinite(meta.threshold) ||
+      result.revision !== revision || !Number.isInteger(revision) || revision < 1) {
+    throw new Error('快照版本或初查类型不匹配，未加载判读结果。')
+  }
+  const counts = { success: 0, abstained: 0, failed: 0, not_requested: 0 }
+  const models = { ...counts }
+  const expected: Record<Decision, Quality[]> = {
+    success: ['complete', 'partial'], failed: ['failed'],
+    abstained: ['insufficient'], not_requested: ['missing'],
+  }
+  const image = result.image_size
+  const keys = ['cover', 'boundary', 'features', 'elevation', 'slope']
+  const required = profile === 'relief' ? ['slope'] : ['cover', 'boundary', 'features']
+  for (const c of result.cells) {
+    const scored = c.status === 'success'
+    const w = image[0] / result.cols, h = image[1] / result.rows
+    const window = [c.col*w, c.row*h, (c.col+1)*w, (c.row+1)*h]
+    if (!expected[c.status]?.includes(c.quality) || !Object.hasOwn(models, c.model_status) ||
+        !Array.isArray(c.facts) || c.facts.length !== keys.length ||
+        !Number.isInteger(c.observation_revision) || c.observation_revision < 1 || c.observation_revision > revision ||
+        c.facts.some((f, i) => f.key !== keys[i] || !Object.hasOwn(counts, f.status) ||
+          f.required !== required.includes(f.key) || (f.status === 'success') !== (f.value != null) ||
+          (f.status === 'success' ? !f.evidence : !f.reason) ||
+          (f.points != null && (!scored || !f.required || !Number.isFinite(f.points)))) ||
+        !window.every((v, i) => c.pixel_window?.[i] === v) ||
+        scored !== (c.score != null) || (scored && (
+          !Number.isFinite(c.score) || c.score! < 0 || c.score! > 100 || c.facts.some(f => f.required && f.status !== 'success') ||
+          Math.abs(c.facts.reduce((sum, f) => sum + (f.points ?? 0), 0) - c.score!) > 0.001))) {
+      throw new Error('格 ' + c.id + ' 的依据、分值或位置不一致。')
+    }
+    counts[c.status]++
+    models[c.model_status]++
+  }
+  for (const key of Object.keys(counts) as Decision[]) {
+    if (counts[key] !== meta.counts[key] || models[key] !== meta.model_counts[key]) {
+      throw new Error('判读计数与分块明细不一致。')
+    }
+  }
+  if (result.patrol_points.some(p => (result.cells[p.cell_id - 1]?.score ?? -1) < meta.threshold)) {
+    throw new Error('候选中存在不满足初查条件的格子。')
+  }
+}
+
+export function reviewQueue(result: TerrainResult) {
+  return result.cells.filter(c => c.quality !== 'complete')
+    .sort((a, b) => Number(a.quality === 'partial') - Number(b.quality === 'partial') || a.id - b.id)
 }

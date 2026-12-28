@@ -174,6 +174,8 @@ class TerrainAnalyzer:
         data = json.loads(content)
         if isinstance(data, list):
             for item in data:
+                if not isinstance(item, dict):
+                    continue
                 item["ID"] = block["id"]
                 item["X坐标"] = block["geo_x"]
                 item["Y坐标"] = block["geo_y"]
@@ -283,7 +285,7 @@ class TerrainAnalyzer:
     }}
 ]
 要求：只输出JSON，坐标是地图相对坐标(米)。
-坡度仅可以输出数字°（不可以输出未知），高程仅可以输出"数字m"（不可以输出未知）
+没有明确标注或证据时，高程、坡度填 null，不得凭影像猜测数字。
 输出只能在给出的格式中选择，不可输出格式中没有的选项
 仅分析图片整体"""
 

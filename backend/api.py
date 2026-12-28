@@ -12,7 +12,10 @@ TerraiNav Web API - 地形威胁评估与路径规划服务
 from flask import Flask, request, jsonify, send_from_directory, url_for
 import os
 import shutil
+import gzip
 import logging
+from copy import deepcopy
+from threading import Lock
 import uuid
 import json
 import base64
@@ -36,15 +39,17 @@ _SSL_CTX.check_hostname = False
 _SSL_CTX.verify_mode = ssl.CERT_NONE
 
 # 导入业务模块
+import terrain_evidence as evidence
 from agent import TerrainAnalyzer
 from assess import TerrainAssessor
 from path import PathPlanner
 from inspection import (capture_region, grid_centers, grid_shape, pixel_box,
                         projected_bounds, snapshot)
-from inspection_history import history as inspection_history, issue_session
+from inspection_history import account, history as inspection_history, issue_session
 
 # 导入数据库模块
-from database import init_db, UserManager, HistoryManager
+from database import get_db, init_db, UserManager, HistoryManager
+from models import History, TerrainReport
 
 # ========================== 配置 ==========================
 logging.basicConfig(
@@ -117,16 +122,30 @@ _cleanup_thread.start()
 
 
 # ========================== 工具函数 ==========================
-def _get_analyzer():
-    """获取当前请求的 analyzer，支持多会话并发使用不同 API Key"""
-    session_token = request.headers.get("X-Session-Token", "")
-    if session_token and session_token in _analyzers:
-        return _analyzers[session_token]
+def logged_in_user():
+    if not request.headers.get("Authorization"):
+        return None
+    with get_db() as db:
+        return account(db)
+
+
+def session_analyzer(owner):
     with _analyzers_lock:
-        if len(_analyzers) >= 1:
-            # 无匹配 token 时返回任意可用 analyzer (取最后一个 = 最近创建)
-            return list(_analyzers.values())[-1]
-    return None
+        analyzer = _analyzers.get(request.headers.get("X-Session-Token"))
+    bound_owner = getattr(analyzer, "account_id", None)
+    return analyzer if bound_owner is None or bound_owner == owner else None
+
+
+def owns_map_task(task):
+    payload = task["payload"]
+    owner = payload.get("owner")
+    if owner is not None:
+        return logged_in_user() == owner
+    return payload["analyzer"] is not None and session_analyzer(None) is payload["analyzer"]
+
+
+def _get_analyzer():
+    return session_analyzer(logged_in_user())
 
 
 def parse_divide(divide_str):
@@ -304,9 +323,10 @@ def _run_terrain_analysis(analyzer_local, assessor_local, planner_local, image_p
     for item in terrain_data:
         try:
             height = float(str(item.get("高程", "")).removesuffix("m"))
+            slope = float(str(item.get("坡度", "")).removesuffix("°"))
         except ValueError:
             continue
-        if math.isfinite(height):
+        if math.isfinite(height) and 0 <= slope <= 90:
             valid.append({**item, "高程": f"{height}m"})
     df, unique_x, unique_y = assessor_local.assess_terrain(valid, grid_shape=(rows, cols))
     threat_matrix = assessor_local.build_threat_matrix(df, unique_x, unique_y)
@@ -349,24 +369,40 @@ def build_threat_result(task_id, filename, img_width, img_height, rows, cols, st
             progress_percent=min(percent, AI_PHASE_WEIGHT),
         )
 
+    if payload.get("profile"):
+        cells = evidence.analyze_snapshot(payload, _fetch_elevations, inline_progress_callback)
+        return map_result(task_id, payload, cells, revision=1)
+
+    # Keep the legacy uploaded-image protocol separate from registered map evidence.
     _, df, _, _, threat_matrix, keypoints = _run_terrain_analysis(
         analyzer_local, assessor_local, planner_local, filename, rows, cols,
-        progress_callback=inline_progress_callback,
-        bounds=bounds, cells=payload.get("cells"),
+        progress_callback=inline_progress_callback, bounds=bounds,
     )
+    return render_analysis(task_id, payload, [], threat_matrix, keypoints, build_threat_df_lookup(df))
 
-    logging.info(f"AI分析完成，识别到 {len(df)} 个地形要素")
-    df_lookup = build_threat_df_lookup(df)
-    cells = payload.get("cells", [])
-    for cell in cells:
-        rc = (cell["row"], cell["col"])
-        matched = df_lookup.get(rc)
-        cell["score"] = None
-        if matched is None:
-            cell["missing"] = cell["missing"] or "判读缺失"
-        else:
-            cell["cover"] = str(matched["类型"])
-            cell["score"] = float(threat_matrix[rc])
+
+def map_result(task_id, payload, cells, revision, previous=None):
+    matrix = np.array([c["score"] for c in cells], dtype=float).reshape(payload["rows"], payload["cols"])
+    if previous and np.array_equal(matrix, np.asarray(previous["threat_matrix"], dtype=float), equal_nan=True):
+        # Keep the original route and exports when only ancillary evidence changed.
+        result = dict(previous, cells=cells, upload_url="/uploads/" + os.path.basename(payload["image_path"]))
+    else:
+        eligible = np.where(matrix >= evidence.THRESHOLD, matrix, np.nan)
+        points = payload["planner"].detect_keypoints(eligible)
+        result = render_analysis(task_id, payload, cells, matrix, points, {})
+    result.update(revision=revision, evidence=evidence.metadata(payload, cells))
+    return result
+
+
+def render_analysis(task_id, payload, cells, threat_matrix, keypoints, df_lookup):
+    rows, cols = payload["rows"], payload["cols"]
+    img_width, img_height = payload["img_width"], payload["img_height"]
+    filename, bounds = payload["image_path"], payload.get("bounds")
+    planner_local, start_point = payload["planner"], payload["start_point"]
+
+    def progress(message, percent):
+        if get_task_record(task_id)["status"] == "running":
+            update_task_record(task_id, progress=message, progress_percent=percent)
 
     patrol_points = []
     for idx, (row, col) in enumerate(keypoints):
@@ -381,7 +417,10 @@ def build_threat_result(task_id, filename, img_width, img_height, rows, cols, st
         # 【优化】O(1) 字典查找替代 O(n) 遍历
         threat_reason = ""
         matched = df_lookup.get((row, col))
-        if matched is not None:
+        if cells:
+            cell = cells[row*cols+col]
+            threat_reason = "，".join(f'{f["label"]} {f["points"]} 分' for f in cell["facts"] if "points" in f)
+        elif matched is not None:
             threat_reason = f"{matched.get('类型', '未知')}, {matched.get('坡度', '未知')}, {matched.get('威胁等级', '未知')}, {matched.get('备注', '')}"
 
         patrol_points.append(
@@ -401,23 +440,23 @@ def build_threat_result(task_id, filename, img_width, img_height, rows, cols, st
         pt["rank"] = idx + 1
 
     logging.info(f"巡逻点信息构建完成: {len(patrol_points)} 个点")
-    update_task_record(task_id, progress="关键点检测完成，开始生成热力图", progress_percent=75)
+    progress("关键点检测完成，开始生成热力图", 75)
 
     output_size = (img_width, img_height)
     fig_heatmap = planner_local.get_pure_heatmap(threat_matrix, output_size)
     heatmap_url = save_output_image(fig_heatmap, "heatmap")
     logging.info(f"热力图生成完成: {heatmap_url}")
-    update_task_record(task_id, progress="热力图生成完成", progress_percent=90)
+    progress("热力图生成完成", 90)
 
     path_coords, best_path_length = _route(planner_local, threat_matrix, start_point, keypoints)
     pathmap_url = ""
     if path_coords:
         logging.info(f"路径规划完成: {len(path_coords)} 个点, 长度: {best_path_length:.2f}")
-        update_task_record(task_id, progress="路径规划完成，正在生成路径图", progress_percent=94)
+        progress("路径规划完成，正在生成路径图", 94)
         fig_path = planner_local.get_pure_pathmap(threat_matrix, path_coords, output_size)
         pathmap_url = save_output_image(fig_path, "pathmap")
         logging.info(f"路径图生成完成: {pathmap_url}")
-        update_task_record(task_id, progress="路径图生成完成", progress_percent=96)
+        progress("路径图生成完成", 96)
 
     return {
         "success": True,
@@ -477,6 +516,8 @@ def init_api():
         model = data.get("model", "").strip() or "qwen3.6-plus"
         base_url = data.get("base_url", "").strip() or None
         max_workers = int(data.get("max_workers", 4))
+        if not 1 <= max_workers <= 16:
+            return jsonify(success=False, error="并发数须为 1 至 16"), 400
 
         if not api_key:
             return jsonify({"success": False, "error": "API Key不能为空"}), 400
@@ -488,12 +529,13 @@ def init_api():
             base_url=base_url,
         )
 
+        new_analyzer.account_id = logged_in_user()
+        if request.headers.get("Authorization") and not new_analyzer.account_id:
+            return jsonify(success=False, error="请重新登录后连接模型"), 401
+
         # ====== 真实连通性测试 ======
         logging.info(f"[连接测试] 测试 {model} @ {new_analyzer.base_url} ...")
         try:
-            from openai import OpenAI
-            import time
-            test_client = OpenAI(api_key="dummy", base_url=new_analyzer.base_url)
             # 直接复用 analyzer 的 client 以使用真实 key
             t0 = time.time()
             resp = new_analyzer._client.chat.completions.create(
@@ -507,7 +549,7 @@ def init_api():
             logging.info(f"[连接测试] 成功 ({elapsed:.1f}s) → {reply[:30]}")
         except Exception as e:
             err_msg = str(e)
-            logging.warning(f"[连接测试] 失败: {err_msg}")
+            logging.warning("[连接测试] 失败: %s", type(e).__name__)
             if "401" in err_msg or "Unauthorized" in err_msg or "Invalid" in err_msg:
                 return jsonify({"success": False, "error": "API Key 无效 (401 未授权)"}), 401
             elif "429" in err_msg or "quota" in err_msg.lower() or "rate" in err_msg.lower():
@@ -515,7 +557,7 @@ def init_api():
             elif "timed out" in err_msg.lower() or "connect" in err_msg.lower():
                 return jsonify({"success": False, "error": f"无法连接到 API 端点: {new_analyzer.base_url}"}), 503
             else:
-                return jsonify({"success": False, "error": f"API 测试失败: {err_msg[:120]}"}), 500
+                return jsonify(success=False, error="模型连接失败，请核对服务地址和模型名称"), 502
         # ====== 测试通过 ======
 
         session_token = secrets.token_hex(16)
@@ -524,13 +566,14 @@ def init_api():
 
         return jsonify({
             "success": True,
-            "message": f"连接成功 ({model}, {max_workers}并发)",
+            "message": "文本连接成功。图像能力将在实际判读时验证。",
             "session_token": session_token,
+            "text_connected": True, "image_verified": False,
         })
 
     except Exception as e:
-        logging.error(f"API初始化失败: {e}")
-        return jsonify({"success": False, "error": str(e)}), 500
+        logging.error("API 初始化失败: %s", type(e).__name__)
+        return jsonify(success=False, error="无法初始化模型连接"), 500
 
 
 @app.route("/api/get_heatmap", methods=["POST"])
@@ -733,8 +776,8 @@ def get_threat_data():
 @app.route("/api/task_status/<task_id>", methods=["GET"])
 def task_status(task_id):
     task = get_task_record(task_id)
-    if not task:
-        return jsonify({"success": False, "error": "任务不存在"}), 404
+    if not task or (task["payload"].get("profile") and not owns_map_task(task)):
+        return jsonify({"success": False, "error": "任务不存在或会话已过期"}), 404
 
     response = {
         "success": True,
@@ -925,6 +968,72 @@ def register():
 
 
 # ========================== 历史记录API ==========================
+@app.post("/api/analyze_map_region/<task_id>/archive")
+def archive_terrain(task_id):
+    owner = logged_in_user()
+    task = get_task_record(task_id)
+    if not owner or not task or task["payload"].get("owner") != owner:
+        return jsonify(success=False, error="请登录创建此任务的账户"), 403
+    body = request.get_json(silent=True)
+    if (not isinstance(body, dict) or not isinstance(body.get("name"), str)
+            or not 1 <= len(body["name"].strip()) <= 200 or type(body.get("revision")) is not int):
+        return jsonify(success=False, error="需要任务名称和结果版本"), 400
+
+    # Only archive the server-produced snapshot. A browser cannot substitute
+    # its own scores, account, image paths, or evidence.
+    with task["payload"]["revision_lock"], get_db() as db, db.begin():
+        previous = db.query(TerrainReport).filter_by(snapshot_id=task_id, revision=body["revision"]).first()
+        if previous:
+            return jsonify(success=True, history_id=previous.history_id)
+        result = task["result"]
+        if not result or result["revision"] != body["revision"]:
+            return jsonify(success=False, error="待保存的分析版本已改变"), 409
+        meta = result["evidence"]
+        label = f'{meta["label"]} · 版本 {result["revision"]} · 有效 {meta["counts"]["success"]}/{len(result["cells"])} 格'
+        record = History(user_id=owner, task_name=body["name"].strip(),
+                         description=label + " · " + (result["path_description"] or "暂无路线"),
+                         input_image_url=result["upload_url"], heatmap_url=result["heatmap_url"],
+                         route_url=result["pathmap_url"], task_time=datetime.now(timezone.utc))
+        db.add(record)
+        db.flush()
+        record.report_url = f"/api/history/{record.id}/terrain"
+        doc = json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
+        db.add(TerrainReport(history_id=record.id, snapshot_id=task_id,
+                             revision=result["revision"], payload=gzip.compress(doc)))
+        return jsonify(success=True, history_id=record.id)
+
+
+@app.get("/api/history/<int:history_id>/terrain")
+def read_terrain_report(history_id):
+    with get_db() as db:
+        report = (db.query(TerrainReport).join(History)
+                  .filter(History.user_id == account(db), History.id == history_id).first())
+        if not report:
+            return jsonify(success=False, error="没有可读取的判读记录"), 404
+        result = json.loads(gzip.decompress(report.payload))
+        name = db.get(History, history_id).task_name
+    return jsonify(success=True, result=result, name=name)
+
+
+@app.before_request
+def authorize_history():
+    if request.method == "OPTIONS" or request.endpoint not in (
+            "get_histories", "get_recent_histories", "get_history_detail", "delete_history", "create_history"):
+        return None
+    owner = logged_in_user()
+    if not owner:
+        return jsonify(success=False, error="请重新登录以查看历史"), 401
+    if request.endpoint in ("get_history_detail", "delete_history"):
+        history = HistoryManager.get_history_by_id(request.view_args["history_id"])
+        if not history or history.user_id != owner:
+            return jsonify(success=False, error="历史记录不存在"), 404
+    else:
+        params = request.get_json(silent=True) if request.method == "POST" else request.args
+        if not hasattr(params, "get") or str(params.get("user_id")) != str(owner):
+            return jsonify(success=False, error="请使用当前账户的历史记录"), 403
+
+
+
 @app.route("/api/history", methods=["GET"])
 def get_histories():
     """获取用户历史记录"""
@@ -1230,9 +1339,7 @@ def inspection_snapshot():
         return jsonify(error="需要地图边界及网格尺寸"), 400
     classify = None
     if data.get("classify"):
-        token = request.headers.get("X-Session-Token")
-        with _analyzers_lock:
-            analyzer = _analyzers.get(token)
+        analyzer = session_analyzer(logged_in_user())
         if not analyzer:
             return jsonify(error="请先在模型配置中测试连接，再启用地表识别"), 400
         classify = analyzer.classify_land_cover
@@ -1248,7 +1355,7 @@ def inspection_snapshot():
 def analyze_map_region():
     """
     新增接口: 通过地图经纬度边界启动分析 (无需上传文件)
-    输入 JSON: { north, south, east, west, zoom, divide, start_point, tile_source }
+    输入 JSON: { north, south, east, west, zoom, rows, cols, start_point, tile_source, profile }
     返回: { task_id }
     """
     try:
@@ -1266,9 +1373,16 @@ def analyze_map_region():
         tile_source = str(data.get("tile_source", "esri")).strip()
 
         start_point = parse_start_point(start_point_str, rows, cols)
-        with _analyzers_lock:
-            analyzer_local = _analyzers.get(request.headers.get("X-Session-Token"))
-        if analyzer_local is None:
+        profile = data.get("profile", "relief" if tile_source == "demcontour" else "surface")
+        if (not isinstance(profile, str) or profile not in evidence.PROFILES
+                or tile_source not in ("esri", "demcontour")
+                or (profile == "relief") != (tile_source == "demcontour")):
+            return jsonify(success=False, error="底图和初查类型不匹配"), 400
+        owner = logged_in_user()
+        if request.headers.get("Authorization") and not owner:
+            return jsonify(success=False, error="请重新登录后分析"), 401
+        analyzer_local = session_analyzer(owner)
+        if analyzer_local is None and (profile != "relief" or owner is None):
             return jsonify(success=False, error="请先在本次会话连接模型"), 400
 
         logging.info(f"地图区域分析: {north:.4f},{west:.4f} - {south:.4f},{east:.4f}, zoom={zoom}")
@@ -1279,7 +1393,7 @@ def analyze_map_region():
             bounds, zoom, rows, cols, _inspection_tile,
             surface=_build_contour_image if tile_source == "demcontour" else None)
         img_width, img_height = stitched_img.size
-        image_path = os.path.join(UPLOAD_FOLDER, f"map_{uuid.uuid4().hex[:8]}.png")
+        image_path = os.path.join(UPLOAD_FOLDER, f"map_{uuid.uuid4().hex}.png")
         stitched_img.save(image_path)
         logging.info(f"拼接图保存: {image_path}, 尺寸: {img_width}x{img_height}")
 
@@ -1293,7 +1407,9 @@ def analyze_map_region():
             "rows": rows,
             "cols": cols,
             "start_point": start_point,
-            "bounds": bounds, "cells": cells,
+            "bounds": bounds, "cells": cells, "zoom": zoom,
+            "profile": profile, "owner": owner, "revision_lock": Lock(),
+            "captured_at": evidence.now(),
         }
         task_id, _ = create_task_record("analyze_map_region", payload)
         worker = threading.Thread(target=process_threat_task, args=(task_id,), daemon=True)
@@ -1375,6 +1491,66 @@ def _generate_contour_tile_bytes(x, y, z):
     plt.close(fig)
     buf.seek(0)
     return buf.getvalue()
+
+
+def replace_missing_image(payload, cell):
+    bounds = dict(north=cell["nw"][0], west=cell["nw"][1], south=cell["se"][0], east=cell["se"][1])
+    crop, replacement = capture_region(bounds, payload["zoom"], 1, 1, _inspection_tile)
+    if replacement[0]["missing"]:
+        return False
+    left, top, right, bottom = cell["pixel_window"]
+    with Image.open(payload["image_path"]) as original:
+        updated = original.convert("RGBA")
+    updated.paste(crop.resize((right-left, bottom-top), Image.Resampling.NEAREST), (left, top))
+    payload["image_path"] = os.path.join(UPLOAD_FOLDER, f"map_{uuid.uuid4().hex}.png")
+    updated.save(payload["image_path"])
+    cell["captured_at"] = evidence.now()
+    return True
+
+
+@app.post("/api/analyze_map_region/<task_id>/retry")
+def retry_observation(task_id):
+    task = get_task_record(task_id)
+    if not task or not task["payload"].get("profile") or not owns_map_task(task):
+        return jsonify(success=False, error="任务不存在、会话不符或已过期"), 404
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(success=False, error="需要格号和结果版本"), 400
+    cell_id, revision, action = data.get("cell_id"), data.get("revision"), data.get("action")
+    if type(cell_id) is not int or type(revision) is not int or action not in ("image", "model", "dem"):
+        return jsonify(success=False, error="无效的格号、版本或补查操作"), 400
+
+    # One writer per snapshot. An identical request for the previous revision
+    # returns its committed result, including after a lost HTTP response.
+    with task["payload"]["revision_lock"]:
+        result = task.get("result")
+        if not result:
+            return jsonify(success=False, error="初次分析尚未完成"), 409
+        key = (cell_id, revision, action)
+        if task.get("last_retry") == key:
+            return jsonify(success=True, result=result)
+        if result["revision"] != revision:
+            return jsonify(success=False, error="结果版本已更新，请查看新版本"), 409
+        if not 1 <= cell_id <= len(result["cells"]) or result["cells"][cell_id-1]["retry"] != action:
+            return jsonify(success=False, error="本格不支持该补查操作"), 400
+        payload = dict(task["payload"])
+        if action != "dem" and session_analyzer(payload["owner"]) is not payload["analyzer"]:
+            return jsonify(success=False, error="模型会话不符，未发起新请求"), 403
+        cells = list(result["cells"])
+        cell = cells[cell_id-1] = deepcopy(cells[cell_id-1])
+        try:
+            if action == "image" and not replace_missing_image(payload, cell):
+                return jsonify(success=False, error="本格影像仍不完整，已保留原版本"), 502
+            evidence.retry_cell(cell, payload, _fetch_elevations)
+            cell["observation_revision"] = revision + 1
+            payload["cells"] = cells
+            updated = map_result(task_id, payload, cells, revision + 1, result)
+        except Exception:
+            logging.exception("单格补查失败")
+            return jsonify(success=False, error="补查未完成，已保留原版本"), 500
+        if not update_task_record(task_id, result=updated, payload=payload, last_retry=key):
+            return jsonify(success=False, error="分析会话已过期"), 410
+        return jsonify(success=True, result=updated)
 
 
 @app.route("/api/map_overlay", methods=["POST"])

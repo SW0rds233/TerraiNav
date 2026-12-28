@@ -56,6 +56,8 @@
             <p class="history-desc">{{ task.description || '无描述' }}</p>
 
             <div class="history-actions">
+              <router-link class="btn" v-if="task.report_url === '/api/history/' + task.id + '/terrain'"
+                :to="{ name: 'terrain-analysis', query: { report: task.id } }">查看判读依据</router-link>
               <button class="btn" @click="toggleDetail(task)">
                 {{ expandedTaskId === task.id ? '收起详情' : '查看详情' }}
               </button>
@@ -81,6 +83,7 @@
               <div class="detail-row">
                 <span>巡逻路线：</span>
                 <span class="path-desc">{{ task.description || '无数据' }}</span>
+                <span v-if="task.report_url !== '/api/history/' + task.id + '/terrain'">旧记录未保存逐格依据，只能查看原有结果。</span>
               </div>
 
               <div v-if="task.input_image_url && task.input_image_url !== task.heatmap_url" class="overlay-section">
@@ -121,6 +124,7 @@
 import { computed, ref, onMounted } from 'vue'
 import { useUserStore } from '../../stores/userStore'
 import axios from 'axios'
+import { accountHeaders } from './terrainService'
 import { runs, requestError } from './inspectionHistory'
 import { useInspectionDay } from './inspectionResults'
 
@@ -231,6 +235,7 @@ const loadHistories = async () => {
 
   try {
     const response = await axios.get(`${API_BASE_URL}/api/history`, {
+      headers: accountHeaders(),
       params: {
         user_id: userStore.user.id,
         limit: 20
@@ -291,7 +296,7 @@ const deleteHistory = async (task: HistoryTask) => {
 
   deleting.value = task.id
   try {
-    const response = await axios.delete(`${API_BASE_URL}/api/history/${task.id}`)
+    const response = await axios.delete(`${API_BASE_URL}/api/history/${task.id}`, { headers: accountHeaders() })
     if (response.data.success) {
       historyTasks.value = historyTasks.value.filter((h) => h.id !== task.id)
       if (expandedTaskId.value === task.id) {

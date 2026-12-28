@@ -1,11 +1,38 @@
-import { sample, type Scores } from './terrainGrid'
+import { qualityTypes, sample, type Scores, type TerrainResult } from './terrainGrid'
 
 export const bands = {
   field: ['#1b64cb', '#10b9cc', '#26d4a1', '#f4d454', '#ff863e', '#f2344c'],
   classic: ['#00ff00', '#ffff00', '#ff0000'],
 }
 export type Palette = keyof typeof bands
-export type Surface = 'continuous' | 'raw' | 'lines'
+type ScoreSurface = 'continuous' | 'raw' | 'lines'
+export type Surface = ScoreSurface | 'quality'
+
+// Categorical data stays inside each cell; never interpolate it as a probability.
+export function qualityImage(result: TerrainResult) {
+  const canvas = document.createElement('canvas')
+  const unit = 64
+  canvas.width = result.cols * unit
+  canvas.height = result.rows * unit
+  const ctx = canvas.getContext('2d')!
+  ctx.strokeStyle = 'rgba(28, 35, 53, .46)'
+  ctx.lineWidth = 2
+  for (const cell of result.cells) {
+    const x = cell.col * unit, y = cell.row * unit
+    ctx.fillStyle = qualityTypes[cell.quality].color
+    ctx.fillRect(x, y, unit, unit)
+    if (cell.score != null) continue
+    ctx.beginPath()
+    for (let i = 0; i < unit; i += 8) {
+      ctx.moveTo(x, y + i)
+      ctx.lineTo(x + i, y)
+      ctx.moveTo(x + i, y + unit)
+      ctx.lineTo(x + unit, y + i)
+    }
+    ctx.stroke()
+  }
+  return canvas.toDataURL()
+}
 
 function paletteTable(palette: Palette) {
   const rgb = bands[palette].map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)))
@@ -18,7 +45,7 @@ function paletteTable(palette: Palette) {
 
 // The raster is tied to the snapshot. Pan/zoom, opacity and the comparison
 // divider only transform the cached overlay. No per-frame heatmap synthesis.
-export function surfaceImage(values: Scores, mode: Surface, palette: Palette, size: [number, number]) {
+export function surfaceImage(values: Scores, mode: ScoreSurface, palette: Palette, size: [number, number]) {
   const canvas = document.createElement('canvas')
   const ratio = Math.min(1, 1600 / Math.max(...size))
   const width = canvas.width = Math.max(1, Math.round(size[0] * ratio))

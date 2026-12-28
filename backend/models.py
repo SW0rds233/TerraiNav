@@ -98,6 +98,17 @@ class User(Base):
         }
 
 
+class TerrainReport(Base):
+    """Private immutable evidence, excluded from history list queries."""
+    __tablename__ = "terrain_reports"
+    __table_args__ = (UniqueConstraint("snapshot_id", "revision"),)
+
+    history_id = Column(Integer, ForeignKey("history.id", ondelete="CASCADE"), primary_key=True)
+    snapshot_id = Column(String(32), nullable=False)
+    revision = Column(Integer, nullable=False)
+    payload = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=False)
+
+
 class History(Base):
     __tablename__ = "history"
 
@@ -117,6 +128,7 @@ class History(Base):
 
     # 关联用户
     user = relationship("User", back_populates="histories")
+    terrain_report = relationship("TerrainReport", uselist=False, cascade="all, delete-orphan")
 
     def to_dict(self):
         return {

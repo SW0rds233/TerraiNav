@@ -1,7 +1,7 @@
 <template>
   <MapSelector ref="selector" :tile-source="tileSource" :region="region" @update:bounds="emit('bounds', $event)" />
   <div v-if="compare && heat" class="tn-divider" :style="{ left: split + '%' }">
-    <span>底图</span><span>热图</span>
+    <span>底图</span><span>{{ mode === 'quality' ? '不确定性' : '热图' }}</span>
     <input type="range" min="1" max="99" v-model.number="split" aria-label="底图与热图分界线"
       :style="{ width: mapWidth + 'px', left: -split * mapWidth / 100 + 'px' }" />
   </div>
@@ -12,8 +12,8 @@ import { computed, ref, onMounted, onBeforeUnmount, shallowRef, watchEffect } fr
 import L from 'leaflet'
 import MapSelector from './MapSelector.vue'
 import { badge, extent, gridCell, routeLine } from './mapLayers'
-import { routeCells, type TerrainCell, type TerrainResult, type Viewport } from './terrainGrid'
-import { surfaceImage, type Palette, type Surface } from './terrainSurface'
+import { qualityTypes, routeCells, type TerrainCell, type TerrainResult, type Viewport } from './terrainGrid'
+import { qualityImage, surfaceImage, type Palette, type Surface } from './terrainSurface'
 import type { Bounds } from './facilities'
 
 const props = defineProps<{
@@ -39,8 +39,11 @@ const emit = defineEmits<{ bounds: [value: Viewport]; select: [cell: TerrainCell
 const selector = ref<InstanceType<typeof MapSelector> | null>(null)
 const map = shallowRef<L.Map>()
 const split = ref(50), mapWidth = ref(0)
-const image = computed(() => props.result ?
-  surfaceImage(props.result.threat_matrix, props.mode, props.palette, props.result.image_size) : '')
+const image = computed(() => {
+  if (!props.result) return ''
+  return props.mode === 'quality' ? qualityImage(props.result)
+    : surfaceImage(props.result.threat_matrix, props.mode, props.palette, props.result.image_size)
+})
 const overlay = shallowRef<L.ImageOverlay>()
 
 function updateDivider() {
@@ -93,12 +96,25 @@ watchEffect(cleanup => {
   const group = L.layerGroup().addTo(m)
   cleanup(() => group.remove())
   const keys = new Set(props.result?.patrol_points.map(p => p.cell_id))
+  const quality = props.heat && props.mode === 'quality'
   for (const cell of props.cells) {
     const active = cell.id === props.selected
     const choose = () => emit('select', cell)
-    const rect = gridCell(group, cell, props.grid, active, false, choose)
+    const rect = gridCell(group, cell, props.grid, active, false, choose, !quality)
     const title = document.createElement('span')
     const code = '格 ' + String(cell.id).padStart(2, '0')
+    const observation = props.result?.cells[cell.id - 1]
+    if (quality && observation) {
+      const label = qualityTypes[observation.quality].label
+      title.textContent = code + ' · ' + label + ' · ' + observation.recommendation
+      rect.bindTooltip(title, { sticky: true, direction: 'top' })
+      if (active || (props.cells.length <= 60 && observation.quality !== 'complete')) {
+        badge(group, cell.center, active ? code + '  |  ' + label : label, active ? 'active' : 'muted', choose)
+      } else if (props.grid && props.cells.length <= 30) {
+        badge(group, cell.center, String(cell.id), 'index')
+      }
+      continue
+    }
     title.textContent = code + (cell.missing ? ' · ' + cell.missing :
       cell.score != null ? ' · ' + cell.score.toFixed(1) + ' 分' : ' · 设为起点')
     rect.bindTooltip(title, { sticky: true, direction: 'top' })

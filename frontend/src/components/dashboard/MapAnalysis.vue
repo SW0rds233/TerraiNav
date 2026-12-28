@@ -1,18 +1,19 @@
 <template>
   <WorkbenchShell ref="shell" v-model:expanded="expanded" toggle="分析详情" panel-label="地形分析">
     <template #title>
-      <input v-model.trim="taskName" aria-label="任务名称" maxlength="200" :disabled="!!region" placeholder="输入任务名称" />
+      <input v-model.trim="taskName" aria-label="任务名称" maxlength="200" :disabled="!!region || !!reportId" placeholder="输入任务名称" />
     </template>
     <template #actions>
-      <span class="tn-status">{{ result ? '分析完成' : busy ? '分析中' : session ? '已有会话' : '待连接模型' }}</span>
-      <button v-if="result" class="tn-primary" @click="reset"><DeskIcon name="area" />重新选区</button>
-      <button v-else class="tn-primary" :disabled="busy || !cells.length" @click="session ? submit() : settings()">
-        <DeskIcon name="layers" />{{ busy ? percent + '%' : session ? '开始分析' : '连接模型' }}
+      <span class="tn-status">{{ status }}</span>
+      <router-link v-if="reportId" class="tn-primary" to="/dashboard/history"><DeskIcon name="history" />返回历史</router-link>
+      <button v-else-if="result" class="tn-primary" :disabled="saving || retrying !== null" @click="reset"><DeskIcon name="area" />重新选区</button>
+      <button v-else class="tn-primary" :disabled="busy || !cells.length" @click="canSubmit ? submit() : settings()">
+        <DeskIcon name="layers" />{{ busy ? percent + '%' : canSubmit ? '开始分析' : '连接模型' }}
       </button>
     </template>
     <template #rail>
       <button @click="overview"><DeskIcon name="area" />{{ region ? '全局' : '选区' }}</button>
-      <button v-if="!region" @click="settings"><DeskIcon name="wave" />模型</button>
+      <button v-if="!region && !reportId && profile !== 'relief'" @click="settings"><DeskIcon name="wave" />模型</button>
       <button :disabled="!result" :aria-pressed="expanded" @click="expanded = !expanded"><DeskIcon name="route" />路线</button>
     </template>
 
@@ -34,11 +35,11 @@
         <LayerPicker>
           <label><input type="checkbox" v-model="grid" />分块网格</label>
           <template v-if="result">
-            <label><input type="checkbox" v-model="heat" />态势热图</label>
+            <label><input type="checkbox" v-model="heat" />{{ mode === 'quality' ? '不确定性' : '态势热图' }}</label>
             <label v-if="heat">不透明度 {{ opacity }}%
               <input aria-label="热图不透明度" v-model.number="opacity" type="range" min="0" max="100" />
             </label>
-            <label>色带<select v-model="palette"><option value="field">蓝绿黄红</option><option value="classic">经典绿黄红</option></select></label>
+            <label v-if="mode !== 'quality'">色带<select v-model="palette"><option value="field">蓝绿黄红</option><option value="classic">经典绿黄红</option></select></label>
             <label><input type="checkbox" v-model="path" :disabled="!result.path_coords?.length" />规划路线</label>
             <label v-if="path">路线不透明度 {{ pathOpacity }}%<input type="range" min="0" max="100" v-model.number="pathOpacity" /></label>
           </template>
@@ -46,7 +47,11 @@
           <label v-if="contour">等高线不透明度 {{ contourOpacity }}%<input type="range" min="0" max="100" v-model.number="contourOpacity" /></label>
         </LayerPicker>
       </div>
-      <div class="tn-float tn-legend" v-if="result && heat">
+      <div class="tn-float tn-legend quality-legend" v-if="result && heat && mode === 'quality'">
+        <strong>判读状态</strong>
+        <span v-for="q in qualityTypes" :key="q.label"><i :style="{ backgroundColor: q.color }" />{{ q.label }}</span>
+      </div>
+      <div class="tn-float tn-legend" v-else-if="result && heat">
         <div><strong>待核查分</strong><small>{{ mode === 'raw' ? '原始分值' : mode === 'lines' ? '每 10 分一线' : '趋势示意' }}</small></div>
         <div><div class="tn-band" :style="{ background: 'linear-gradient(90deg,' + bands[palette].join(',') + ')' }"></div>
           <div class="tn-ticks"><span v-for="v in [0,20,40,60,80,100]" :key="v">{{ v }}</span></div>
@@ -61,10 +66,12 @@
     <template #summary>
       <DeskIcon name="grid" />
       <template v-if="result">
-        <strong class="tn-mint">判读完成</strong><span>有效 {{ valid.length }}/{{ cells.length }}</span>
-        <span class="tn-amber" v-if="cells.length !== valid.length">缺失 {{ cells.length - valid.length }}</span>
-        <span v-if="route.length">路径 {{ result.best_path_length.toFixed(1) }} 格</span>
-        <span v-else class="tn-amber">未生成路线</span>
+        <strong :class="valid.length ? 'tn-mint' : 'tn-amber'">已评分 {{ valid.length }}/{{ cells.length }}</strong>
+        <span v-if="result.evidence.counts.abstained" class="tn-amber">拒判 {{ result.evidence.counts.abstained }}</span>
+        <span v-if="result.evidence.counts.failed" class="tn-amber">失败 {{ result.evidence.counts.failed }}</span>
+        <span v-if="result.evidence.counts.not_requested" class="tn-amber">缺图 {{ result.evidence.counts.not_requested }}</span>
+        <span v-if="route.length" class="path-status">路径 {{ result.best_path_length.toFixed(1) }} 格</span>
+        <span v-else class="tn-amber path-status">未生成路线</span>
       </template>
       <template v-else-if="busy"><strong>{{ progress }}</strong><span>{{ percent }}%</span></template>
       <template v-else><strong>选区预览</strong><span>{{ cells.length }} 格</span><span>起点 {{ start }}</span></template>
@@ -74,10 +81,10 @@
         <template v-if="result">
           <div class="tn-line">
             <strong>路径顺序</strong>
-            <span class="tn-muted">{{ result.image_size.join(' × ') }} px · {{ elapsed }} s</span>
+            <span class="tn-muted">{{ result.image_size.join(' × ') }} px · v{{ result.revision }}{{ elapsed ? ' · ' + elapsed + ' s' : '' }}</span>
           </div>
           <p v-if="route.length" class="tn-path">{{ route.map(c => c.id).join(' → ') }}</p>
-          <p v-else class="tn-amber">{{ cells[start - 1]?.missing ? '起点缺失，未生成路线。' : '没有可用的路径。' }}</p>
+          <p v-else class="tn-amber">{{ cells[start - 1]?.missing ? '起点没有有效分值，未生成路线。' : '没有可用的候选路线。' }}</p>
           <div class="tn-line">
             <span>最高 {{ highest }} · 均值 {{ average }}</span>
             <a :href="service + result.upload_url" target="_blank" rel="noopener" download>原图</a>
@@ -91,8 +98,13 @@
     </template>
 
     <p v-if="error" role="alert" class="tn-error">{{ error }}</p>
-    <MapResultPanel v-if="result && selected" :result="result" :selected="selected" :start="start" :saved="saved"
+    <MapResultPanel ref="inspector" v-if="result && selected" :result="result" :selected="selected" :start="start" :saved="saved"
+      :archived="!!reportId" :retrying="retrying" :saving="saving" @retry="retry"
       @select="choose" @focus="focus" @home="overview" @route="expanded = true; path = true; shell?.hidePanel()" />
+    <div class="tn-section" v-else-if="reportId">
+      <p v-if="!error">正在加载判读记录…</p>
+      <router-link v-else to="/dashboard/history">返回历史</router-link>
+    </div>
     <template v-else>
       <header class="tn-section">
         <div class="tn-line"><h2>{{ busy ? '选区已固定' : '地形分析' }}</h2>
@@ -105,6 +117,14 @@
           <label>底图来源
             <select v-model="tileSource"><option value="esri">卫星影像 · Esri</option><option value="demcontour">等高线地形图</option></select>
           </label>
+          <label v-if="profile !== 'relief'">初查目的
+            <select v-model="visualProfile">
+              <option value="surface">地表交界初查</option>
+              <option value="shore">单期岸线初查</option>
+            </select>
+          </label>
+          <p class="tn-muted" v-if="profile === 'relief'">地形坡度初查 · 使用高程样本计算坡度，无需模型。格内采样间距小于 90 m 时不评分。</p>
+          <p class="tn-muted" v-else>{{ profile === 'shore' ? '仅核查水陆交界和临岸人工地物，单期影像无法判定变化。' : '按可见地物交界和人工地物安排核查顺序。' }}</p>
           <div class="tn-pair">
             <label>行<input type="number" min="1" max="24" v-model.number="rows" /></label>
             <label>列<input type="number" min="1" max="24" v-model.number="cols" /></label>
@@ -115,7 +135,7 @@
             <span>东南　{{ bounds.south.toFixed(6) }}, {{ bounds.east.toFixed(6) }}</span>
           </div>
         </fieldset>
-        <details class="tn-section" ref="connection" :open="!session" v-show="!busy">
+        <details class="tn-section" ref="connection" :open="!session" v-show="!busy && profile !== 'relief'">
           <summary>模型设置</summary>
           <MapControls v-model="session" />
         </details>
@@ -126,9 +146,9 @@
       </div>
       <footer class="tn-section tn-stack">
         <template v-if="busy"><span role="status">{{ progress }} · {{ percent }}%</span><progress :value="percent" max="100"></progress></template>
-        <p v-else class="tn-muted">分析将调用已连接的模型。完成后可放大分块并对照原始影像。</p>
-        <button class="tn-primary" :disabled="busy || !cells.length" @click="session ? submit() : settings()">
-          {{ busy ? '正在分析…' : session ? '固定选区并分析' : '配置模型连接' }}<DeskIcon name="arrow" />
+        <p v-else class="tn-muted">{{ profile === 'relief' ? '按格心周围四个采样点估算坡度。' : '有图分块将提交至所选模型。' }}初查分达到 50 才参与候选点筛选。</p>
+        <button class="tn-primary" :disabled="busy || !cells.length" @click="canSubmit ? submit() : settings()">
+          {{ busy ? '正在分析…' : canSubmit ? '固定选区并分析' : '配置模型连接' }}<DeskIcon name="arrow" />
         </button>
       </footer>
     </template>
@@ -138,6 +158,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import axios from 'axios'
+import { useRoute } from 'vue-router'
 import { useUserStore } from '../../stores/userStore'
 import WorkbenchShell from './WorkbenchShell.vue'
 import DeskIcon from './DeskIcon.vue'
@@ -146,10 +167,12 @@ import MapControls from './MapControls.vue'
 import TerrainMap from './TerrainMap.vue'
 import MapResultPanel from './MapResultPanel.vue'
 import type { Bounds } from './facilities'
-import { regionCells, routeCells, type TerrainCell, type TerrainResult, type Viewport } from './terrainGrid'
+import { qualityTypes, regionCells, routeCells, type AnalyzedCell, type Profile, type TerrainCell, type TerrainResult, type Viewport } from './terrainGrid'
 import { bands, type Palette, type Surface } from './terrainSurface'
-import { analyze, failure, saveAnalysis, service, type RegionRequest } from './terrainService'
+import { accountHeaders, analyze, failure, readReport, retryCell, saveAnalysis, service, type RegionRequest } from './terrainService'
 
+const reportId = String(useRoute().query.report || '')
+const inspector = ref<InstanceType<typeof MapResultPanel> | null>(null)
 const shell = ref<InstanceType<typeof WorkbenchShell> | null>(null)
 const map = ref<InstanceType<typeof TerrainMap> | null>(null)
 const connection = ref<HTMLDetailsElement | null>(null)
@@ -161,15 +184,31 @@ const region = shallowRef<RegionRequest>()
 const bounds = computed(() => region.value ?? viewport.value)
 const rows = ref(3), cols = ref(5), start = ref(1)
 const tileSource = ref('esri'), busy = ref(false), expanded = ref(false)
+const visualProfile = ref<'surface' | 'shore'>('surface')
+const profile = computed<Profile>(() => tileSource.value === 'demcontour' ? 'relief' : visualProfile.value)
+const canSubmit = computed(() => profile.value === 'relief' || !!session.value)
+const retrying = ref<number | null>(null), saving = ref(false)
 const progress = ref(''), percent = ref(0), elapsed = ref(''), error = ref(''), saved = ref('')
 const grid = ref(true), heat = ref(true), path = ref(true), compare = ref(false)
 const opacity = ref(64), pathOpacity = ref(95), contourOpacity = ref(70)
 const contour = shallowRef<{ url: string; bounds: Bounds } | null>(null)
 const contourBusy = ref(false)
 const mode = ref<Surface>('continuous'), palette = ref<Palette>('field')
-const modes = [{ id: 'continuous', label: '连续热图' }, { id: 'raw', label: '原始分块' }, { id: 'lines', label: '等值线' }] as const
+const modes = [{ id: 'continuous', label: '连续热图' }, { id: 'raw', label: '原始分块' }, { id: 'lines', label: '等值线' },
+  { id: 'quality', label: '不确定性' }] as const
 const result = shallowRef<TerrainResult | null>(null)
-const selected = shallowRef<TerrainCell>()
+const selected = shallowRef<AnalyzedCell>()
+const status = computed(() => {
+  if (reportId) return '历史回看'
+  if (retrying.value) return '补查中'
+  if (result.value) {
+    const counts = result.value.evidence.counts
+    if (!counts.success) return counts.failed === result.value.cells.length ? '全部失败' : '无有效评分'
+    return counts.success < result.value.cells.length ? '部分待复核' : '初查完成'
+  }
+  if (busy.value) return '分析中'
+  return profile.value === 'relief' ? '高程计算' : session.value ? '已有会话' : '待连接模型'
+})
 const cells = computed(() => result.value?.cells ??
   (bounds.value ? regionCells(bounds.value, rows.value, cols.value) : []))
 const valid = computed(() => cells.value.flatMap(c => c.score == null ? [] : [c.score]))
@@ -200,9 +239,10 @@ function focus(cell: TerrainCell) {
   shell.value?.hidePanel()
 }
 function choose(cell: TerrainCell) {
-  if (busy.value) return
+  if (busy.value || (reportId && !result.value)) return
   if (!result.value) { start.value = cell.id; return }
-  selected.value = cell
+  selected.value = result.value.cells[cell.id - 1]
+  inspector.value?.showDetail()
   shell.value?.showPanel()
 }
 function reset() {
@@ -210,6 +250,7 @@ function reset() {
   contourBusy.value = false
   result.value = contour.value = null
   region.value = selected.value = undefined
+  mode.value = 'continuous'
   expanded.value = compare.value = false
   error.value = saved.value = ''
   session.value = localStorage.getItem('terrainav_session_token') || ''
@@ -232,7 +273,7 @@ async function refresh() {
   if (!user.user.id) return
   try {
     const { data } = await axios.get(service + '/api/history/recent', {
-      params: { user_id: user.user.id, limit: 3 }, signal: controller.signal, timeout: 12000,
+      headers: accountHeaders(), params: { user_id: user.user.id, limit: 3 }, signal: controller.signal, timeout: 12000,
     })
     if (data.success) recent.value = data.histories
   } catch { recent.value = [] }
@@ -240,14 +281,14 @@ async function refresh() {
 
 async function submit() {
   const origin = cells.value[start.value - 1]
-  if (region.value || !viewport.value || !origin || !session.value || busy.value) return
-  const request = { ...viewport.value, rows: rows.value, cols: cols.value,
+  if (reportId || region.value || !viewport.value || !origin || !canSubmit.value || busy.value) return
+  const request = { ...viewport.value, profile: profile.value, rows: rows.value, cols: cols.value,
     start_point: origin.row + ',' + origin.col, tile_source: tileSource.value }
   // Keep the preview anchored to this immutable request while the user navigates.
   region.value = request
   busy.value = true
   error.value = ''
-  progress.value = '正在采集影像'
+  progress.value = profile.value === 'relief' ? '正在获取地形数据' : '正在采集影像'
   percent.value = 0
   const before = performance.now()
   try {
@@ -260,15 +301,10 @@ async function submit() {
     selected.value = data.cells[(data.patrol_points[0]?.cell_id ?? start.value) - 1]
     heat.value = true
     path.value = !!data.path_coords?.length
-    saved.value = user.user.id ? '保存中' : '未保存'
+    if (!data.evidence.counts.success) mode.value = 'quality'
     await nextTick()
     overview()
-    if (user.user.id) {
-      saveAnalysis(data, user.user.id, taskName.value).then(() => {
-        if (result.value === data) saved.value = '已存入历史'
-        void refresh()
-      }).catch(e => { if (result.value === data) saved.value = '保存失败，' + failure(e) })
-    }
+    void persist(data)
   } catch (e) {
     error.value = failure(e)
     region.value = undefined
@@ -279,6 +315,74 @@ async function submit() {
     shell.value?.showPanel()
   } finally { busy.value = false }
 }
-onMounted(refresh)
+async function persist(data: TerrainResult) {
+  if (!user.user.id) { saved.value = '未保存'; return }
+  saving.value = true
+  saved.value = '保存中…'
+  try {
+    await saveAnalysis(data, taskName.value)
+    if (result.value === data) saved.value = '已存入历史 v' + data.revision
+    void refresh()
+  } catch (e) {
+    if (result.value === data) saved.value = '保存失败，' + failure(e)
+  } finally { saving.value = false }
+}
+
+async function retry(cell: AnalyzedCell) {
+  const previous = result.value
+  if (!previous || !region.value || reportId || !cell.retry || previous.cells[cell.id - 1] !== cell ||
+      saving.value || retrying.value !== null) return
+  retrying.value = cell.id
+  error.value = ''
+  try {
+    const data = await retryCell(previous, cell, region.value, session.value, controller.signal)
+    if (result.value !== previous) return
+    result.value = data
+    selected.value = data.cells[(selected.value?.id ?? cell.id) - 1]
+    if (!previous.path_coords?.length && data.path_coords?.length) path.value = true
+    if (!data.path_coords?.length) path.value = false
+    void persist(data)
+  } catch (e) { error.value = failure(e) }
+  finally { retrying.value = null }
+}
+
+onMounted(async () => {
+  if (!reportId) { void refresh(); return }
+  busy.value = true
+  try {
+    const record = await readReport(reportId, controller.signal)
+    const data = record.result
+    region.value = record.region
+    taskName.value = record.name
+    tileSource.value = record.region.tile_source
+    if (record.region.profile !== 'relief') visualProfile.value = record.region.profile
+    rows.value = data.rows
+    cols.value = data.cols
+    await nextTick()
+    start.value = data.start_point[0] * data.cols + data.start_point[1] + 1
+    result.value = data
+    selected.value = data.cells[(data.patrol_points[0]?.cell_id ?? start.value) - 1]
+    path.value = !!data.path_coords?.length
+    if (!data.evidence.counts.success) mode.value = 'quality'
+    saved.value = '只读历史 v' + data.revision
+    await nextTick()
+    overview()
+  } catch (e) { error.value = failure(e); shell.value?.showPanel() }
+  finally { busy.value = false }
+})
 onBeforeUnmount(() => controller.abort())
 </script>
+
+
+<style scoped>
+.quality-legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.quality-legend i { width: 10px; height: 10px; border-radius: 2px; }
+@media (max-width: 1170px) and (min-width: 986px) {
+  .tn-tools { left: 50%; }
+  .tn-tools button { padding-inline: 6px; }
+}
+@media (max-width: 580px) {
+  .path-status { display: none; }
+  .tn-tools button { padding-inline: 5px; }
+}
+</style>
