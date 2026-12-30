@@ -43,6 +43,7 @@ import terrain_evidence as evidence
 from agent import TerrainAnalyzer
 from assess import TerrainAssessor
 from path import PathPlanner
+from terrainav.planning.candidates import select_candidates
 from inspection import (capture_region, grid_centers, grid_shape, pixel_box,
                         projected_bounds, snapshot)
 from inspection_history import account, history as inspection_history, issue_session
@@ -387,9 +388,13 @@ def map_result(task_id, payload, cells, revision, previous=None):
         # Keep the original route and exports when only ancillary evidence changed.
         result = dict(previous, cells=cells, upload_url="/uploads/" + os.path.basename(payload["image_path"]))
     else:
-        eligible = np.where(matrix >= evidence.THRESHOLD, matrix, np.nan)
-        points = payload["planner"].detect_keypoints(eligible)
-        result = render_analysis(task_id, payload, cells, matrix, points, {})
+        reasons = select_candidates(matrix, minimum=evidence.THRESHOLD)
+        result = render_analysis(task_id, payload, cells, matrix, list(reasons), {})
+        for point in result["patrol_points"]:
+            reason = reasons[point["row"], point["col"]]
+            point["selection_reason"] = reason
+            label = "≥70 分补入" if reason == "high_score" else "高值聚类代表"
+            point["threat_reason"] = label + " · " + point["threat_reason"]
     result.update(revision=revision, evidence=evidence.metadata(payload, cells))
     return result
 

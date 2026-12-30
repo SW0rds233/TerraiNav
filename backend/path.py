@@ -13,7 +13,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 from itertools import product
-from scipy.cluster.hierarchy import fcluster, linkage
+from terrainav.planning.candidates import detect_keypoints
 from scipy.interpolate import RectBivariateSpline
 import logging
 
@@ -96,84 +96,6 @@ def display_scores(matrix, width, height):
                 weight += w
         np.divide(total, weight, out=output[strip], where=valid[cy, owner_x] & (weight > 0))
     return output
-
-
-def detect_keypoints(matrix, quantile=0.65, cluster_threshold=1.4, max_points_per_cluster=3):
-    """
-    热力筛选 + 空间聚类 + 多点生成 + 高评分强制包含，平衡覆盖度和路径平滑度
-    :param quantile: 热力值分位数，降低可增加候选点
-    :param cluster_threshold: 聚类合并距离，控制聚类数量
-    :param max_points_per_cluster: 单个聚类最多生成的关键点数量
-
-    逻辑说明：
-    1. 基于分位数筛选高值点并进行空间聚类
-    2. 对每个聚类生成多个关键点
-    3. 额外强制包含所有评分≥70的区块，确保高威胁区域都被覆盖
-    """
-    # 1. 热力值筛选高值点 + 高评分点（合并为单次扫描，避免重复遍历）
-    finite = matrix[np.isfinite(matrix)]
-    if not finite.size:
-        return []
-    danger_threshold = np.quantile(finite, quantile)
-    rows, cols = matrix.shape
-    high_value_points = []
-    high_score_points = []
-    high_score_threshold = 70.0
-    for i in range(rows):
-        for j in range(cols):
-            val = matrix[i, j]
-            if val >= danger_threshold:
-                high_value_points.append((i, j))
-            if val >= high_score_threshold:
-                high_score_points.append((i, j))
-
-    if len(high_value_points) < 2:
-        return high_value_points
-
-    # 2. 空间聚类
-    points_np = np.array(high_value_points)
-    Z = linkage(points_np, method='single', metric='euclidean')
-    labels = fcluster(Z, t=cluster_threshold, criterion='distance')
-
-    # 3. 对每个聚类生成多个关键点（避免只取中心点导致覆盖不足）
-    unique_labels = np.unique(labels)
-    keypoints = []
-    for label in unique_labels:
-        cluster_points = points_np[labels == label]
-        cluster_size = len(cluster_points)
-
-        # 根据聚类大小决定生成的关键点数量
-        if cluster_size <= 3:
-            # Pick an observed member, never an empty or unscored centroid.
-            center = cluster_points.mean(axis=0)
-            member = min(cluster_points, key=lambda p: (np.sum((p-center)**2), -matrix[tuple(p)]))
-            keypoints.append(tuple(map(int, member)))
-        else:
-            # 大聚类：按热力值高低取多个点
-            # 计算每个点的热力值
-            cluster_values = np.array([matrix[p[0], p[1]] for p in cluster_points])
-            # 按热力值降序排序
-            sorted_idx = np.argsort(-cluster_values)
-            # 取前N个点，N不超过max_points_per_cluster
-            take_n = min(max_points_per_cluster, cluster_size)
-            selected_points = cluster_points[sorted_idx[:take_n]]
-            for p in selected_points:
-                keypoints.append((p[0], p[1]))
-
-    logger.info(f"自动计算阈值: >= {danger_threshold:.2f}")
-    logger.info(f"   筛选到高值点: {len(high_value_points)} 个 -> 聚类后关键点: {len(keypoints)} 个")
-
-    # 4. 将高评分区块（已在步骤1合并扫描）添加到关键点列表中（避免重复）
-    existing_keypoints = set(keypoints)
-    for point in high_score_points:
-        if point not in existing_keypoints:
-            keypoints.append(point)
-            existing_keypoints.add(point)
-
-    if high_score_points:
-        logger.info(f"   额外添加评分>=70的区块: {len(high_score_points)} 个 -> 最终关键点: {len(keypoints)} 个")
-
-    return keypoints
 
 
 def upsample_matrix(matrix, factor=4, method="cubic"):
