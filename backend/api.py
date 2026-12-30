@@ -16,9 +16,6 @@ import logging
 from copy import deepcopy
 from threading import Lock
 import uuid
-import json
-import base64
-import io
 import threading
 import numpy as np
 import matplotlib
@@ -29,13 +26,7 @@ from datetime import datetime, timezone
 import time
 import secrets
 import math
-import urllib.request
-import ssl
-
-# 外网 API 调用统一使用的 SSL 上下文 (Open-Meteo 子域名证书兼容)
-_SSL_CTX = ssl.create_default_context()
-_SSL_CTX.check_hostname = False
-_SSL_CTX.verify_mode = ssl.CERT_NONE
+from functools import lru_cache
 
 # 导入业务模块
 import terrain_evidence as evidence
@@ -43,6 +34,9 @@ from agent import TerrainAnalyzer
 from assess import TerrainAssessor
 from path import PathPlanner
 from terrainav.planning.candidates import select_candidates
+from terrainav.adapters.maps import (fetch_elevations as _fetch_elevations,
+                                     inspection_tile as _inspection_tile, geocode as find_places)
+from terrainav.rendering.contours import contour_image, contour_tile, contour_overlay
 from inspection import (capture_region, grid_centers, grid_shape, pixel_box,
                         projected_bounds, snapshot)
 from inspection_history import account, history as inspection_history, issue_session
@@ -1245,113 +1239,12 @@ def get_user_stats():
 
 # ========================== 地图瓦片拼接与分析 ==========================
 
-TILE_SIZE = 256
-GROUND_RESOLUTION_CONST = 156543.03392
-
-
-def _lat_lon_to_tile(lat, lon, zoom):
-    n = 2 ** zoom
-    x = (lon + 180.0) / 360.0 * n
-    y = (1.0 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2.0 * n
-    return int(x), int(y)
-
-
-def _tile_to_lat_lon(x, y, zoom):
-    n = 2 ** zoom
-    lon = (x + 0.5) / n * 360.0 - 180.0
-    lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * (y + 0.5) / n))))
-    return lat, lon
-
-
-def _pixel_to_lat_lon(px, py, x_start, y_start, zoom):
-    n = 2 ** zoom
-    total_px = n * TILE_SIZE
-    lon = (x_start * TILE_SIZE + px) / total_px * 360.0 - 180.0
-    lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * (y_start * TILE_SIZE + py) / total_px))))
-    return lat, lon
-
-
 def _compute_scale(lat, zoom):
-    return GROUND_RESOLUTION_CONST * math.cos(math.radians(lat)) / (2 ** zoom)
-
-
-def _fetch_elevations(points):
-    """Open-Meteo 免费高程 API, 分批请求 (每批最多100点)"""
-    results = []
-    for i in range(0, len(points), 100):
-        batch = points[i:i + 100]
-        lats = ",".join(f"{p[0]:.6f}" for p in batch)
-        lons = ",".join(f"{p[1]:.6f}" for p in batch)
-        url = f"https://api.open-meteo.com/v1/elevation?latitude={lats}&longitude={lons}"
-        req = urllib.request.Request(url, headers={"User-Agent": "TerraiNav/1.0"})
-        try:
-            with urllib.request.urlopen(req, timeout=30, context=_SSL_CTX) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            results.extend(data.get("elevation", []))
-        except Exception as e:
-            logging.error(f"高程API失败: {e}")
-            return None
-    return results
+    return 156543.03392 * math.cos(math.radians(lat)) / (2 ** zoom)
 
 
 def _build_contour_image(x_start, y_start, zoom, cols, rows):
-    """用DEM数据本地绘制彩色等高线地形图"""
-    import matplotlib.pyplot as plt
-    import numpy as np
-    from scipy.ndimage import zoom as ndi_zoom
-
-    total_w, total_h = cols * TILE_SIZE, rows * TILE_SIZE
-
-    nx, ny = 20, 20
-    pts = []
-    for j in range(ny):
-        for i in range(nx):
-            px = (i + 0.5) * total_w / nx
-            py = (j + 0.5) * total_h / ny
-            pts.append(_pixel_to_lat_lon(px, py, x_start, y_start, zoom))
-
-    elevs = _fetch_elevations(pts)
-    if elevs is None or len(elevs) != len(pts):
-        raise RuntimeError("无法获取采样高程")
-
-    grid = np.array(elevs, dtype=float).reshape((ny, nx))
-    big = ndi_zoom(grid, (256 / ny, 256 / nx), order=1, grid_mode=True, mode="nearest")
-    vmin = np.floor(grid.min() / 10) * 10
-    vmax = np.ceil(grid.max() / 10) * 10
-
-    rng = vmax - vmin
-    if rng <= 30:
-        interval = 5
-    elif rng <= 100:
-        interval = 10
-    elif rng <= 300:
-        interval = 25
-    else:
-        interval = 50
-    levels = np.arange(vmin, vmax + interval / 2, interval)
-
-    fig = plt.figure(figsize=(total_w / 100, total_h / 100), dpi=100)
-    ax = fig.add_axes([0, 0, 1, 1])
-    ax.imshow(big, cmap="terrain", origin="upper", aspect="auto", vmin=vmin, vmax=vmax, interpolation="bicubic")
-    cs = ax.contour(big, levels=levels, colors="k", linewidths=0.6, alpha=0.8)
-    ax.clabel(cs, inline=True, fontsize=6, fmt="%d")
-    ax.axis("off")
-
-    buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=100)
-    plt.close(fig)
-    buf.seek(0)
-    img = Image.open(buf).convert("RGB")
-    return img
-
-
-def _inspection_tile(zoom, x, y):
-    url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{y}/{x}"
-    req = urllib.request.Request(url, headers={"User-Agent": "TerraiNav/1.0"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        if resp.headers.get("blank-tile", "").lower() == "true":
-            raise OSError("服务报告该瓦片无影像")
-        return resp.read()
+    return contour_image(x_start, y_start, zoom, cols, rows, _fetch_elevations)
 
 
 @app.post("/api/inspection_snapshot")
@@ -1405,7 +1298,7 @@ def analyze_map_region():
             return jsonify(success=False, error="请重新登录后分析"), 401
         analyzer_local = session_analyzer(owner)
         if analyzer_local is None and (profile != "relief" or owner is None):
-            return jsonify(success=False, error="请先在本次会话连接模型"), 400
+            return jsonify(success=False, error="请先建立模型会话，连接成功后再分析"), 400
 
         logging.info(f"地图区域分析: {north:.4f},{west:.4f} - {south:.4f},{east:.4f}, zoom={zoom}")
         logging.info(f"瓦片源: {tile_source}, 分块: {rows}x{cols}, 起点: {start_point}")
@@ -1446,73 +1339,6 @@ def analyze_map_region():
         import traceback
         traceback.print_exc()
         return jsonify({"success": False, "error": str(e)}), 500
-
-
-# ========================== 瓦片服务 ==========================
-
-_tile_cache = {}
-_tile_cache_max = 300
-
-
-def _generate_contour_tile_bytes(x, y, z):
-    """为单个瓦片生成等高线图 PNG (DEM采样 -> matplotlib等高线)"""
-    import matplotlib.pyplot as plt
-    import numpy as np
-    from scipy.ndimage import zoom as ndi_zoom
-
-    # 瓦片四角经纬度 (NW和SE)
-    n = 2 ** z
-    lat_n = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / n))))
-    lon_w = x / n * 360.0 - 180.0
-    lat_s = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * (y + 1) / n))))
-    lon_e = (x + 1) / n * 360.0 - 180.0
-
-    # 10x10 DEM采样点
-    nx, ny = 10, 10
-    pts = []
-    for j in range(ny):
-        for i in range(nx):
-            lat = lat_n - (j + 0.5) * (lat_n - lat_s) / ny
-            lon = lon_w + (i + 0.5) * (lon_e - lon_w) / nx
-            pts.append((lat, lon))
-
-    elevs = _fetch_elevations(pts)
-    if elevs is None or len(elevs) < nx * ny:
-        img = Image.new("RGB", (TILE_SIZE, TILE_SIZE), (200, 220, 200))
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        return buf.getvalue()
-
-    grid = np.array(elevs, dtype=float).reshape((ny, nx))
-    big = ndi_zoom(grid, (256 / ny, 256 / nx), order=1, grid_mode=True, mode="nearest")
-    vmin = np.floor(grid.min() / 10) * 10
-    vmax = np.ceil(grid.max() / 10) * 10
-    if vmax <= vmin:
-        vmax = vmin + 10
-
-    rng = vmax - vmin
-    if rng <= 20:
-        interval = 5
-    elif rng <= 80:
-        interval = 10
-    elif rng <= 200:
-        interval = 25
-    else:
-        interval = 50
-    levels = np.arange(vmin, vmax + interval / 2, interval)
-
-    fig = plt.figure(figsize=(2.56, 2.56), dpi=100)
-    ax = fig.add_axes([0, 0, 1, 1])
-    ax.imshow(big, cmap="terrain", origin="upper", vmin=vmin, vmax=vmax, interpolation="bicubic")
-    cs = ax.contour(big, levels=levels, colors="k", linewidths=0.4, alpha=0.7)
-    ax.clabel(cs, inline=True, fontsize=5, fmt="%d")
-    ax.axis("off")
-
-    buf = io.BytesIO()
-    fig.savefig(buf, format="PNG", dpi=100)
-    plt.close(fig)
-    buf.seek(0)
-    return buf.getvalue()
 
 
 def replace_missing_image(payload, cell):
@@ -1575,169 +1401,55 @@ def retry_observation(task_id):
         return jsonify(success=True, result=updated)
 
 
-@app.route("/api/map_overlay", methods=["POST"])
+@app.post("/api/map_overlay")
 def map_overlay():
-    """生成等高线叠加图 (透明背景 + 等高线 + 注记), 用于地图覆盖层"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(success=False, error="缺少请求体"), 400
     try:
-        import matplotlib.pyplot as plt
-        data = request.get_json(force=True)
-        if not data:
-            return jsonify({"success": False, "error": "缺少请求体"}), 400
-
-        north = float(data["north"])
-        south = float(data["south"])
-        east = float(data["east"])
-        west = float(data["west"])
-        zoom = int(data.get("zoom", 16))
-
-        import numpy as np
-        from scipy.ndimage import zoom as ndi_zoom
-
-        nx, ny = 20, 20
-        bounds = dict(north=north, south=south, east=east, west=west)
-        left, top, right, bottom = projected_bounds(bounds, zoom)
-        canvas_w, canvas_h = round(right-left), round(bottom-top)
-        if not (1 <= canvas_w <= 2560 and 1 <= canvas_h <= 2560):
-            return jsonify(success=False, error="等高线选区尺寸无效，请调整地图范围"), 400
-        pts = grid_centers(bounds, ny, nx)
-
-        elevs = _fetch_elevations(pts)
-        if elevs is None or len(elevs) < nx * ny:
-            return jsonify({"success": False, "error": "无法获取高程数据"}), 500
-
-        grid = np.array(elevs, dtype=float).reshape((ny, nx))
-        big = ndi_zoom(grid, (256 / ny, 256 / nx), order=1, grid_mode=True, mode="nearest")
-        rng = grid.max() - grid.min()
-        if rng <= 30: interval = 5
-        elif rng <= 100: interval = 10
-        elif rng <= 300: interval = 25
-        else: interval = 50
-        levels = np.arange(np.floor(grid.min() / 10) * 10, grid.max() + interval / 2, interval)
-
-        dpi = 100
-        size = np.nextafter(np.asarray((canvas_w, canvas_h), dtype=float) / dpi, np.inf)
-        fig = plt.figure(figsize=size, dpi=dpi)
-        fig.patch.set_alpha(0)
-        ax = fig.add_axes([0, 0, 1, 1])
-        ax.set_facecolor((0, 0, 0, 0))
-
-        ax.imshow(big, cmap="terrain", alpha=0.35, origin="upper", aspect="auto",
-                  vmin=np.floor(grid.min() / 10) * 10, vmax=np.ceil(grid.max() / 10) * 10,
-                  extent=[0, canvas_w, canvas_h, 0], interpolation="bicubic")
-        cs = ax.contour((np.arange(big.shape[1])+.5)*canvas_w/big.shape[1],
-                        (np.arange(big.shape[0])+.5)*canvas_h/big.shape[0],
-                        big, levels=levels, colors="#1a1a2e", linewidths=1.2, alpha=0.85)
-        ax.clabel(cs, inline=True, fontsize=7, fmt="%d", colors="#1a1a2e")
-        ax.axis("off")
-        ax.set_xlim(0, canvas_w)
-        ax.set_ylim(canvas_h, 0)
-
-        buf = io.BytesIO()
-        fig.savefig(buf, format="PNG", dpi=dpi, transparent=True, pad_inches=0)
-        plt.close(fig)
-        buf.seek(0)
-
-        fname = f"overlay_{uuid.uuid4().hex[:8]}.png"
-        fpath = os.path.join(OUTPUT_FOLDER, fname)
-        os.makedirs(OUTPUT_FOLDER, exist_ok=True)
-        with open(fpath, "wb") as f:
-            f.write(buf.getvalue())
-
-        url = url_for("serve_output", filename=fname, _external=False)
-        return jsonify({
-            "success": True,
-            "image_url": url,
-            "bounds": {"north": north, "south": south, "east": east, "west": west},
-        })
-    except (ValueError, KeyError, TypeError, OverflowError) as e:
-        return jsonify(success=False, error=str(e)), 400
-    except Exception as e:
-        logging.error(f"等高线叠加图生成失败: {e}")
-        import traceback
-        traceback.print_exc()
-        return jsonify({"success": False, "error": str(e)}), 500
+        bounds = {key: float(data[key]) for key in ("north", "south", "east", "west")}
+        png = contour_overlay(bounds, int(data.get("zoom", 16)), _fetch_elevations)
+        name = f"overlay_{uuid.uuid4().hex}.png"
+        with open(os.path.join(OUTPUT_FOLDER, name), "wb") as output:
+            output.write(png)
+        return jsonify(success=True, image_url=url_for("serve_output", filename=name), bounds=bounds)
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return jsonify(success=False, error="等高线选区无效，请调整地图范围"), 400
+    except OSError:
+        return jsonify(success=False, error="当前无法生成等高线，请稍后重试"), 502
 
 
-@app.route("/api/geocode", methods=["GET"])
+@app.get("/api/geocode")
 def geocode():
-    """地名地理编码 - 多源回退 (Open-Meteo → Photon), 均失败时返回明确错误"""
-    q = request.args.get("q", "").strip()
-    if not q:
-        return jsonify({"success": False, "error": "缺少查询参数 q"}), 400
-
-    backends = [
-        ("Open-Meteo", f"https://geocoding-api.open-meteo.com/v1/search?name={urllib.parse.quote(q)}&count=3&language=en"),
-        ("Photon", f"https://photon.komoot.io/api/?q={urllib.parse.quote(q)}&limit=3"),
-    ]
-
-    last_error = ""
-    for name, url in backends:
-        req = urllib.request.Request(url, headers={"User-Agent": "TerraiNav/1.0"})
-        try:
-            with urllib.request.urlopen(req, timeout=8, context=_SSL_CTX) as resp:
-                raw = resp.read()
-            if not raw or raw[:1] == b"<":
-                last_error = f"{name} 返回无效响应"
-                continue
-            data = json.loads(raw.decode("utf-8"))
-
-            results = []
-            if isinstance(data, list):  # Nominatim-style
-                for r in data[:3]:
-                    results.append({"lat": float(r["lat"]), "lon": float(r["lon"]),
-                                    "display_name": r.get("display_name", q)})
-            elif isinstance(data, dict) and "results" in data:  # Open-Meteo
-                for r in data["results"][:3]:
-                    results.append({"lat": float(r["latitude"]), "lon": float(r["longitude"]),
-                                    "display_name": f"{r.get('name', q)}, {r.get('country', '')}"})
-            elif isinstance(data, dict) and "features" in data:  # Photon/GeoJSON
-                for f in data["features"][:3]:
-                    c = f["geometry"]["coordinates"]
-                    p = f.get("properties", {})
-                    results.append({"lat": c[1], "lon": c[0],
-                                    "display_name": f"{p.get('name', q)}, {p.get('country', '')}"})
-            if results:
-                return jsonify({"success": True, "results": results})
-            last_error = f"{name} 未找到结果"
-        except Exception as e:
-            last_error = f"{name}: {e}"
-            continue
-
-    return jsonify({"success": False, "error": f"地理编码失败 ({last_error})。请直接输入经纬度，如 39.9,116.4"}), 200
+    query = request.args.get("q", "").strip()
+    if not query:
+        return jsonify(success=False, error="缺少查询参数 q"), 400
+    places = find_places(query)
+    if not places:
+        return jsonify(success=False, error="未获取到地名结果，请直接输入经纬度，如 39.9,116.4")
+    return jsonify(success=True, results=places)
 
 
-@app.route("/api/tile/<source>/<int:z>/<int:x>/<int:y>.png", methods=["GET"])
-def serve_tile(source, z, x, y):
-    """统一瓦片服务: esri=代理卫星图, demcontour=本地生成等高线"""
-    cache_key = f"{source}/{z}/{x}/{y}"
-
-    if cache_key in _tile_cache:
-        return _tile_cache[cache_key], 200, {"Content-Type": "image/png"}
-
+@lru_cache(maxsize=300)
+def _tile(source, z, x, y):
+    # Exceptions are never cached. A later request can recover after an outage.
     if source == "demcontour":
-        try:
-            png_data = _generate_contour_tile_bytes(x, y, z)
-        except Exception as e:
-            logging.error(f"等高线瓦片生成失败: {e}")
-            png_data = b""
-    else:
-        # esri 或任何其他源 -> 代理 Esri 卫星
-        url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
-        req = urllib.request.Request(url, headers={"User-Agent": "TerraiNav/1.0"})
-        try:
-            with urllib.request.urlopen(req, timeout=20, context=_SSL_CTX) as resp:
-                png_data = resp.read()
-        except Exception as e:
-            logging.warning(f"瓦片代理失败 ({z}/{x}/{y}): {e}")
-            png_data = b""
+        return contour_tile(x, y, z, _fetch_elevations), "image/png"
+    image = _inspection_tile(z, x, y)
+    if not image:
+        raise OSError("影像瓦片为空")
+    return image, "image/jpeg" if image.startswith(b"\xff\xd8") else "image/png"
 
-    if len(_tile_cache) >= _tile_cache_max:
-        # 清理一半缓存
-        for k in list(_tile_cache.keys())[:_tile_cache_max // 2]:
-            del _tile_cache[k]
 
-    _tile_cache[cache_key] = png_data
-    return png_data, 200, {"Content-Type": "image/png"}
+@app.get("/api/tile/<source>/<int:z>/<int:x>/<int:y>.png")
+def serve_tile(source, z, x, y):
+    if source not in ("esri", "demcontour") or z > 19 or x >= 2 ** z or y >= 2 ** z:
+        return jsonify(success=False, error="瓦片参数无效"), 400
+    try:
+        content, mime = _tile(source, z, x, y)
+        return app.response_class(content, mimetype=mime)
+    except (ValueError, OSError):
+        return jsonify(success=False, error="瓦片暂不可用"), 502
 
 
 if __name__ == "__main__":
