@@ -108,3 +108,31 @@ test('a draft from a previous revision stays separate until the user restores it
   assert.equal(review.dirty, true)
   assert.equal(review.head.draft.edits[0].cell_id, 8)
 })
+
+test('spatial adoption preserves the pending C.1 edits and returns to the local panel', async t => {
+  const spatial = { kind: 'remove_region', region_id: 'west' }
+  const note = { cell_id: 2, field: 'must', action: 'add' }
+  const { review } = setup(t, {
+    preview: async (_id, body) => {
+      assert.deepEqual(body, { base_revision: 1, spatial })
+      return { base_revision: 1, preview_id: 'west', edits: [spatial], result: source }
+    },
+    apply: async (_id, body, token) => {
+      assert.equal(token, 'west')
+      assert.deepEqual(body, { base_revision: 1, spatial })
+      return { ...copy, head: 2, revision: 2 }
+    },
+  })
+  await review.load('a')
+  review.stage([note])
+  review.panel = 'local'
+  await review.propose(undefined, spatial)
+  review.cancelPreview()
+  assert.equal(review.current.revision, 1)
+  await review.propose(undefined, spatial)
+  await review.confirm()
+  assert.equal(review.error, '')
+  assert.equal(review.current.revision, 2)
+  assert.equal(review.panel, 'local')
+  assert.deepEqual(review.pending, [note])
+})

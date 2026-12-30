@@ -83,6 +83,11 @@ def frozen_plan(result):
 def changes(before, after):
     def keys(data):
         return {p["cell_id"] for p in data["patrol_points"]}
+    def centers(data):
+        local = data.get("local", {})
+        if "route" in local:
+            return [p["center"] for p in local["route"]]
+        return [data["cells"][r*data["cols"]+c]["center"] for r, c in data["path_coords"] or []]
     old, new = keys(before), keys(after)
     return {"added": sorted(new - old), "removed": sorted(old - new),
-            "route_changed": before["path_coords"] != after["path_coords"]}
+            "route_changed": centers(before) != centers(after)}

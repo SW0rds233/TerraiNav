@@ -2,6 +2,7 @@ import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
 import type { TerrainResult } from '../../components/dashboard/terrainGrid'
 import { verifyCopy, verifyProjection } from './verifyReview.ts'
 import type { Branch, Edit, Preview, Proposal, ReviewView } from './reviewTypes'
+import type { SpatialOp } from '../detail/localTypes'
 import type { reviewService } from './reviewService'
 
 interface Context {
@@ -18,7 +19,7 @@ export function useReview(api: typeof reviewService, context: Context) {
   const preview = shallowRef<Preview>()
   const pending = ref<Edit[]>([])
   const multiple = ref(false), selectedIds = ref<number[]>([])
-  const panel = ref<'edit' | 'advice' | 'versions' | 'selection'>('edit')
+  const panel = ref<'edit' | 'advice' | 'local' | 'versions' | 'selection'>('edit')
   let controller = new AbortController()
   let forkKey = ''
   let confirmation: { body: Proposal; key: string } | undefined
@@ -139,11 +140,12 @@ export function useReview(api: typeof reviewService, context: Context) {
     })
   }
 
-  function propose(undo?: number) {
+  function propose(undo?: number, spatial?: SpatialOp) {
     if (!head.value || (!undo && !editable.value)) return
     const base = head.value
     const body: Proposal = { base_revision: base.revision }
     if (undo) body.undo_revision = undo
+    else if (spatial) body.spatial = spatial
     else body.edits = pending.value.map(item => ({ ...item }))
     return run(async signal => {
       const data = await api.preview(base.branch_id, body, signal)
@@ -162,11 +164,11 @@ export function useReview(api: typeof reviewService, context: Context) {
       const saved = await api.apply(base.branch_id, submit.body, p.preview_id, submit.key, signal)
       if (signal.aborted) return
       verifyCopy(context.source()!, context.history()!, saved, base.branch_id, base.revision + 1)
-      const leftovers = p.undo_revision ? pending.value :
+      const leftovers = p.undo_revision || submit.body.spatial ? pending.value :
         p.outcomes.filter(r => r.status !== 'ready').map(r => pending.value[r.index]!)
       useHead(saved)
       if (leftovers.length) pending.value = leftovers
-      panel.value = 'versions'
+      panel.value = submit.body.spatial ? 'local' : 'versions'
       message.value = '已生成复核 v' + saved.revision + '，原报告保持不变。'
     })
   }

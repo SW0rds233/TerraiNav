@@ -1,3 +1,4 @@
+import type { SpatialAction, SpatialOp } from '../detail/localTypes'
 import type { Fact, TerrainResult } from '../../components/dashboard/terrainGrid'
 
 export type VisualField = 'cover' | 'boundary' | 'features'
@@ -27,8 +28,11 @@ export interface Edit {
   advice_id?: string
 }
 export type RecordItem = Omit<Edit, 'action' | 'field'> & {
-  field: ReviewField | 'revision'
-  action: Decision | 'undo'
+  field: ReviewField | 'revision' | 'refinement' | 'region'
+  cell_ids?: number[]
+  region_id?: string
+  study_id?: string
+  action: Decision | 'undo' | SpatialAction
   actor: number
   revision?: number
   advice?: Advice
@@ -53,6 +57,7 @@ export interface ReviewView extends Content, Branch {
 export interface Proposal {
   base_revision: number
   edits?: Edit[]
+  spatial?: SpatialOp
   undo_revision?: number
 }
 export interface Preview extends Content {

@@ -1,3 +1,5 @@
+import { adaptiveSampler } from '@/features/detail/localSurface'
+import type { LocalData } from '@/features/detail/localTypes'
 import { qualityTypes, sample, type Scores, type TerrainResult } from './terrainGrid'
 
 export const bands = {
@@ -19,6 +21,31 @@ export function qualityImage(result: TerrainResult) {
   ctx.lineWidth = 2
   for (const cell of result.cells) {
     const x = cell.col * unit, y = cell.row * unit
+    const layer = result.local?.layers[cell.id]
+    if (layer) {
+      const [w,h] = layer.image_size
+      for (const child of layer.children) {
+        const [l,t,r,b] = child.pixel_window
+        const left = x+Math.round(l*unit/w), top = y+Math.round(t*unit/h)
+        const dx = x+Math.round(r*unit/w)-left, dy = y+Math.round(b*unit/h)-top
+        ctx.fillStyle = qualityTypes[child.quality!].color
+        ctx.fillRect(left,top,dx,dy)
+        if (child.score == null) {
+          ctx.save()
+          ctx.beginPath()
+          ctx.rect(left,top,dx,dy)
+          ctx.clip()
+          ctx.beginPath()
+          for (let i = 0; i < dx+dy; i+=7) {
+            ctx.moveTo(left,top+i)
+            ctx.lineTo(left+i,top)
+          }
+          ctx.stroke()
+          ctx.restore()
+        }
+      }
+      continue
+    }
     ctx.fillStyle = qualityTypes[cell.quality].color
     ctx.fillRect(x, y, unit, unit)
     if (cell.score != null) continue
@@ -45,7 +72,7 @@ function paletteTable(palette: Palette) {
 
 // The raster is tied to the snapshot. Pan/zoom, opacity and the comparison
 // divider only transform the cached overlay. No per-frame heatmap synthesis.
-export function surfaceImage(values: Scores, mode: ScoreSurface, palette: Palette, size: [number, number], hatchMissing = false) {
+export function surfaceImage(values: Scores, mode: ScoreSurface, palette: Palette, size: [number, number], hatchMissing = false, local?: LocalData) {
   const canvas = document.createElement('canvas')
   const ratio = Math.min(1, 1600 / Math.max(...size))
   const width = canvas.width = Math.max(1, Math.round(size[0] * ratio))
@@ -53,12 +80,13 @@ export function surfaceImage(values: Scores, mode: ScoreSurface, palette: Palett
   const ctx = canvas.getContext('2d')!
   const pixels = ctx.createImageData(width, height)
   const table = paletteTable(palette)
+  const read = local?.stats ? adaptiveSampler(values, local.layers) : (y: number, x: number, raw: boolean) => sample(values,y,x,raw)
   const previous = new Int8Array(width).fill(-1)
   const rows = values.length, cols = values[0]!.length
   for (let y = 0; y < height; y++) {
     let left = -1
     for (let x = 0; x < width; x++) {
-      const v = sample(values, (y + 0.5) * rows / height, (x + 0.5) * cols / width, mode === 'raw')
+      const v = read((y + 0.5) * rows / height, (x + 0.5) * cols / width, mode === 'raw')
       if (v == null) {
         // In split view the hatch must be clipped with its own revision.
         if (hatchMissing) {

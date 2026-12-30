@@ -3,7 +3,7 @@
     <div class="review-strip tn-line">
       <strong>{{ review.preview ? '影响预览' : view ? '人工复核 · v' + view.revision : '人工复核' }}</strong>
       <button v-if="view && !review.preview && !review.editable" @click="review.inspect(view.head)">回到最新</button>
-      <button v-else-if="!review.preview" :disabled="review.busy" @click="review.visible = false">收起复核</button>
+      <button v-else-if="!review.preview" :disabled="review.busy || local.run.running" @click="review.visible = false">收起复核</button>
       <span v-else class="tn-amber">未采纳</span>
     </div>
     <div ref="scroll" class="tn-scroll">
@@ -34,6 +34,7 @@
       <section v-else-if="review.preview && review.previous" class="tn-section">
         <ReviewDiff :preview="review.preview" :before="review.previous" @locate="emit('locate', $event)" />
       </section>
+      <LocalPanel v-else-if="review.panel === 'local'" v-model:session="session" :review="review" />
       <template v-else-if="view && current">
         <section class="tn-section tn-stack review-overview">
           <div class="tn-line">
@@ -63,6 +64,11 @@
               <small>{{ item.origin }} · {{ item.observed_at || '观察时间未知' }}{{ item.due ? ' · 期限 ' + item.due : '' }}</small>
             </div>
           </details>
+          <div class="tn-pair">
+            <button class="tn-outline" :disabled="review.busy" @click="local.open('regions')">区域标注 · {{ local.data?.regions.length ?? 0 }}</button>
+            <button class="tn-outline" :disabled="review.busy" @click="local.open('refine')">{{ local.adopted ? '查看子格' : '精细分析' }}</button>
+          </div>
+          <small v-if="local.adopted" class="tn-amber">本格当前按子格统计。此处显示父格依据，修改父格不会覆盖子格。</small>
           <div class="tn-segments review-modes" role="group" aria-label="人工复核操作">
             <button v-for="choice in choices" :key="choice.id" :aria-pressed="review.panel === choice.id"
               :disabled="review.busy" @click="review.panel = choice.id">{{ choice.name }}</button>
@@ -82,7 +88,7 @@
         </section>
       </template>
     </div>
-    <footer class="tn-section tn-stack" v-if="view || review.busy">
+    <footer class="tn-section tn-stack" v-if="review.preview || review.busy || (view && review.panel !== 'local')">
       <small v-if="review.busy" role="status">正在核对版本与证据…</small>
       <div class="tn-pair" v-if="review.preview">
         <button class="tn-outline" :disabled="review.busy" @click="review.cancelPreview()">取消预览</button>
@@ -103,6 +109,8 @@
 import { computed, ref, watch } from 'vue'
 import type { TerrainResult } from '@/components/dashboard/terrainGrid'
 import type { Review } from './useReview'
+import LocalPanel from '../detail/LocalPanel.vue'
+import { localWorkspace } from '../detail/localContext'
 import { code, ids, score, title } from './reviewFormat'
 import FieldEvidence from './FieldEvidence.vue'
 import ReviewEditor from './ReviewEditor.vue'
@@ -117,6 +125,7 @@ const emit = defineEmits<{ locate: [number]; focus: [number] }>()
 const session = defineModel<string>('session', { required: true })
 const scroll = ref<HTMLElement>()
 const review = props.review
+const local = localWorkspace()
 const view = computed(() => review.current)
 const first = computed(() => props.source.cells[props.cellId - 1]!)
 const current = computed(() => view.value?.result.cells[props.cellId - 1])
@@ -137,7 +146,7 @@ const crop = computed(() => {
     aspectRatio: String(w * rows / (h * cols)) }
 })
 
-watch(() => [review.panel, review.preview, review.current?.revision, review.error], () => {
+watch(() => [review.panel, review.preview, review.current?.revision, review.error, local.tab], () => {
   scroll.value?.scrollTo(0, 0)
 }, { flush: 'post' })
 function toggleMulti() {
@@ -146,7 +155,7 @@ function toggleMulti() {
   if (review.panel !== 'advice') review.panel = 'edit'
 }
 function discard() {
-  return !review.dirty || window.confirm('待审清单尚未保存，继续会放弃本地变动。')
+  return (!review.dirty && !local.region.hit) || window.confirm('继续会放弃尚未保存的待审变动或圈选范围。')
 }
 function reload() {
   if (discard() && view.value) void review.load(view.value.branch_id)

@@ -3,6 +3,7 @@ from flask import Blueprint, g, jsonify, request
 
 from inspection_history import account
 from terrainav.storage.versions import fork_report, read_revision, RevisionConflict
+from terrainav.detail.routes import register as register_detail
 from .repository import list_branches, save_draft
 from .rejudge import prepare, execute
 from .service import apply, proposal, view
@@ -17,7 +18,7 @@ def _body(*allowed, base=True):
     return data
 
 
-def review_routes(session, files, analyzer):
+def review_routes(session, files, analyzer, fetch_tile, fetch_dem):
     bp = Blueprint("reviews", __name__, url_prefix="/api")
 
     @bp.errorhandler(LookupError)
@@ -67,12 +68,12 @@ def review_routes(session, files, analyzer):
     def preview(branch):
         with session() as db:
             base = read_revision(db, g.reviewer, branch)
-            data, _, _ = proposal(db, files(), g.reviewer, branch, base, _body("edits", "undo_revision"))
+            data, _, _ = proposal(db, files(), g.reviewer, branch, base, _body("edits", "spatial", "undo_revision"))
             return jsonify(success=True, preview=data)
 
     @bp.post("/reviews/<branch>/apply")
     def confirm(branch):
-        data = _body("edits", "undo_revision", "preview_id", "request_id")
+        data = _body("edits", "spatial", "undo_revision", "preview_id", "request_id")
         with session() as db, db.begin():
             revision = apply(db, files(), g.reviewer, branch, data)
             return jsonify(success=True, view=view(db, files(), g.reviewer, branch, revision))
@@ -91,4 +92,5 @@ def review_routes(session, files, analyzer):
         items = execute(session, branch, model, data, plan, image)
         return jsonify(success=True, items=items, base_revision=plan["base_revision"])
 
+    register_detail(bp, _body, session, files, analyzer, fetch_tile, fetch_dem)
     return bp

@@ -1,5 +1,7 @@
 <template>
   <MapSelector ref="selector" :tile-source="tileSource" :region="region" @update:bounds="emit('bounds', $event)" />
+  <LocalMap v-if="map && result" :map="map" :result="result" :grid="grid" :preview="!!before"
+    @select="id => emit('select', cells[id-1]!)" />
   <div v-if="(compare || before) && heat" class="tn-divider" :style="{ left: split + '%' }">
     <span>{{ before ? '当前采用' : '底图' }}</span><span>{{ before ? '修改预览' : mode === 'quality' ? '不确定性' : '热图' }}</span>
     <input type="range" min="1" max="99" v-model.number="split" :aria-label="before ? '采用版与预览版分界线' : '底图与热图分界线'"
@@ -10,6 +12,8 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount, shallowRef, watchEffect } from 'vue'
 import L from 'leaflet'
+import LocalMap from '@/features/detail/LocalMap.vue'
+import { localWorkspace } from '@/features/detail/localContext'
 import MapSelector from './MapSelector.vue'
 import { badge, extent, gridCell, routeLine } from './mapLayers'
 import { qualityTypes, routeCells, type TerrainCell, type TerrainResult, type Viewport } from './terrainGrid'
@@ -40,12 +44,13 @@ const props = defineProps<{
   contourOpacity: number
 }>()
 const emit = defineEmits<{ bounds: [value: Viewport]; select: [cell: TerrainCell] }>()
+const local = localWorkspace()
 const selector = ref<InstanceType<typeof MapSelector> | null>(null)
 const map = shallowRef<L.Map>()
 const split = ref(50), mapWidth = ref(0)
 function render(result: TerrainResult) {
   return props.mode === 'quality' ? qualityImage(result)
-    : surfaceImage(result.threat_matrix, props.mode, props.palette, result.image_size, !!props.before)
+    : surfaceImage(result.threat_matrix, props.mode, props.palette, result.image_size, !!props.before || !!result.local?.stats, result.local)
 }
 const image = computed(() => props.result ? render(props.result) : '')
 const beforeImage = computed(() => props.before ? render(props.before) : '')
@@ -116,12 +121,15 @@ watchEffect(cleanup => {
   cleanup(() => group.remove())
   const keys = new Set(props.result?.patrol_points.map(p => p.cell_id))
   const quality = props.heat && props.mode === 'quality'
+  const masked = local.picking ? new Set(local.region.hit?.matches.map(m => m.cell_id)) : undefined
   for (const cell of props.cells) {
+    if (masked?.has(cell.id) || (!local.picking && !local.sketch &&
+        (props.result?.local?.layers[cell.id] || local.draft?.parent_id === cell.id))) continue
     const active = cell.id === props.selected
     const choose = () => emit('select', cell)
     const marked = props.marked?.includes(cell.id) ?? false
     const must = props.must?.includes(cell.id)
-    const rect = gridCell(group, cell, props.grid, active, marked, choose, !quality && !props.before, !must)
+    const rect = gridCell(group, cell, props.grid, active, marked, choose, !quality && !props.before && !props.result?.local?.stats && !local.picking, !must)
     if (marked) rect.setStyle({ stroke: true, color: '#58e6d4', opacity: 1, weight: 3, fillOpacity: 0.18 })
     const title = document.createElement('span')
     const code = '格 ' + String(cell.id).padStart(2, '0')
@@ -170,10 +178,14 @@ watchEffect(cleanup => {
 watchEffect(cleanup => {
   if (!map.value || !props.result || !props.path) return
   const group = L.layerGroup().addTo(map.value)
-  if (props.before && props.before.path_description !== props.result.path_description) {
-    routeLine(group, routeCells(props.before).map(c => c.center), '#ffbd69', true, props.pathOpacity / 100)
+  const next = routeCells(props.result).map(c => c.center)
+  if (props.before) {
+    const old = routeCells(props.before).map(c => c.center)
+    if (old.length !== next.length || old.some(([lat, lon], i) => lat !== next[i]![0] || lon !== next[i]![1])) {
+      routeLine(group, old, '#ffbd69', true, props.pathOpacity / 100)
+    }
   }
-  routeLine(group, routeCells(props.result).map(c => c.center), '#66ffea', false, props.pathOpacity / 100)
+  routeLine(group, next, '#66ffea', false, props.pathOpacity / 100)
   cleanup(() => group.remove())
 })
 </script>

@@ -1,0 +1,84 @@
+.terrain-desk .tn-rail button[aria-pressed="true"] { color: var(--mint); background: var(--raised); }
+.terrain-desk .tn-rail { min-height: 0; }
+.tn-review .local-panel { gap: 14px; }
+.tn-review .local-panel small, .tn-review .detail-metric small { display: block; line-height: 1.6; color: var(--muted); }
+.tn-review .detail-shapes button { font-size: 12px; min-height: 32px; padding: 0 5px; }
+.tn-review .detail-metric {
+  display: grid;
+  gap: 5px;
+  border-left: 2px solid var(--mint);
+  padding: 10px 12px;
+  background: var(--raised);
+  font-size: 13px;
+}
+.tn-review .detail-metric progress { width: 100%; height: 5px; accent-color: var(--mint); }
+.tn-review .detail-hits { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.tn-review .detail-hits button {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: space-evenly;
+  font-size: 12px;
+  background: var(--base);
+  min-height: 31px;
+  color: var(--muted);
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.tn-review .detail-hits button[aria-pressed="true"] {
+  background: rgb(34 163 149 / 13%);
+  box-shadow: inset 0 0 0 1px rgb(97 234 211 / 38%);
+  color: var(--mint);
+}
+.tn-review .detail-hits button[aria-pressed="false"]:has(span) { text-decoration: line-through; opacity: .7; }
+.tn-review .detail-sources button { width: 100%; text-align: left; font-size: 13px; }
+.tn-review .detail-sources button:hover { background: var(--raised); }
+.tn-review .child-tiles {
+  width: 100%;
+  max-height: 270px;
+  min-height: 104px;
+  display: grid;
+  grid-auto-rows: 1fr;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--base);
+}
+.tn-review .child-tiles button {
+  display: grid;
+  place-items: center;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 0 0 .5px rgb(232 255 255 / 60%);
+  font-size: 12px;
+}
+.tn-review .child-tiles button span { color: #ecfffc; padding: 2px 6px; border-radius: 3px; background: rgb(6 11 20 / 85%); }
+.tn-review .child-tiles .child-missing span { color: var(--amber); }
+.tn-review .child-tiles button:is(:hover,[aria-pressed="true"]) { box-shadow: inset 0 0 0 2px var(--mint); }
+.tn-review .child-tiles button[aria-pressed="true"] span { background: var(--mint); color: var(--base); }
+.tn-map .detail-sketch { position: absolute; inset: 0; z-index: 6; cursor: crosshair; touch-action: none; user-select: none; }
+.detail-sketch:focus { outline: 2px solid var(--mint); outline-offset: -2px; }
+.detail-sketch svg { pointer-events: none; }
+.detail-sketch polygon { stroke: #66ffea; stroke-width: 2px; fill: rgb(71 250 212 / 20%); }
+.detail-sketch circle { fill: white; stroke: #095d58; }
+.detail-sketch .sketch-bar, .tn-map .region-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 78px;
+  z-index: 3;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+  font-size: 12px;
+  padding: 8px 12px;
+  cursor: default;
+}
+.detail-sketch .sketch-bar button { min-height: 28px; }
+.tn-map .region-hint { pointer-events: none; color: var(--mint); }
+.tn-badge.detail span { background: #0a363a; color: #77ebdc; }
+@media (max-height: 650px) {
+  .terrain-desk .tn-rail :is(a,button) { min-height: min(48px, calc((100dvh - 138px) / 9)); gap: 1px; }
+}
+@media (max-width: 760px) {
+  .detail-sketch .sketch-bar { width: max-content; max-width: 95%; flex-wrap: wrap; justify-content: center; gap: 6px; }
+}

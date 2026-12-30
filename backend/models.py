@@ -168,6 +168,18 @@ class ReviewAdvice(Base):
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
 
 
+class DetailStudy(Base):
+    """Resumable work is isolated from frozen review revisions."""
+    __tablename__ = "detail_studies"
+    id = Column(String(64), primary_key=True)
+    branch_id = Column(String(32), ForeignKey("evidence_branches.id"), index=True, nullable=False)
+    base_revision = Column(Integer, nullable=False)
+    generation = Column(Integer, nullable=False)
+    payload = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=False)
+    raster = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"))
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
 class History(Base):
     __tablename__ = "history"
 

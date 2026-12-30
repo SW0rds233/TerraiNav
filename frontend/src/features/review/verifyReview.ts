@@ -1,3 +1,4 @@
+import { verifyLocal } from '../detail/verifyLocal.ts'
 import { verifyEvidence, verifyRegistration, type TerrainResult } from '../../components/dashboard/terrainGrid.ts'
 import type { ReviewView } from './reviewTypes'
 
@@ -5,6 +6,7 @@ export function verifyProjection(source: TerrainResult, result: TerrainResult) {
   verifyRegistration(result, { ...source.bounds, rows: source.rows, cols: source.cols,
     start_point: source.start_point.join(',') }, source.snapshot_id)
   verifyEvidence(result, source.evidence.profile, source.revision)
+  verifyLocal(result)
   if (source.upload_url !== result.upload_url || source.image_size.join() !== result.image_size.join() ||
       source.cells.some((cell, index) => cell.image_digest !== result.cells[index]?.image_digest ||
         cell.model_status !== result.cells[index]?.model_status)) {

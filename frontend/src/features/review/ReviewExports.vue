@@ -16,7 +16,9 @@ function routeImage(result: TerrainResult, [width, height]: [number, number]) {
   canvas.width = width
   canvas.height = height
   const ctx = canvas.getContext('2d')!
-  const points = (result.path_coords ?? []).map(([r, c]) => ({
+  const points = result.local?.route?.map(({ position: [r,c] }) => ({
+    x: c * width / result.cols, y: r * height / result.rows,
+  })) ?? (result.path_coords ?? []).map(([r, c]) => ({
     x: (c + .5) * width / result.cols, y: (r + .5) * height / result.rows,
   }))
   ctx.lineJoin = ctx.lineCap = 'round'
@@ -46,7 +48,7 @@ function download(layer: 'heat' | 'path') {
   const factor = Math.min(1, 1600 / Math.max(w, h))
   const size: [number, number] = [Math.max(1, Math.round(w * factor)), Math.max(1, Math.round(h * factor))]
   const link = document.createElement('a')
-  link.href = layer === 'heat' ? surfaceImage(result.threat_matrix, 'continuous', 'classic', size) : routeImage(result, size)
+  link.href = layer === 'heat' ? surfaceImage(result.threat_matrix, 'continuous', 'classic', size, false, result.local) : routeImage(result, size)
   link.download = '复核-' + branch_id.slice(0, 6) + '-v' + revision + (layer === 'heat' ? '-热图.png' : '-路线.png')
   link.click()
 }

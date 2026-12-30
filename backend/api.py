@@ -134,7 +134,8 @@ def session_analyzer(owner):
 
 
 app.register_blueprint(review_routes(lambda: get_db(), lambda: ReportFiles(UPLOAD_FOLDER, OUTPUT_FOLDER),
-                                     session_analyzer))
+                                     session_analyzer, lambda *args: _inspection_tile(*args),
+                                     lambda points: _fetch_elevations(points)))
 
 
 def owns_map_task(task):

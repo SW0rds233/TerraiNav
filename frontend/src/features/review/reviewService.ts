@@ -6,7 +6,7 @@ const root = service + '/api'
 const copy = (id: string) => root + '/reviews/' + encodeURIComponent(id)
 const copies = (history: number) => root + '/history/' + history + '/reviews'
 
-async function request<T>(url: string, signal: AbortSignal, data?: object, modelSession?: string, method?: 'PUT'): Promise<T> {
+export async function request<T>(url: string, signal: AbortSignal, data?: object, modelSession?: string, method?: 'PUT'): Promise<T> {
   const headers = modelSession ? { ...accountHeaders(), 'X-Session-Token': modelSession } : accountHeaders()
   const response = await axios.request({ url, signal, data, headers,
     method: method ?? (data ? 'POST' : 'GET'), timeout: modelSession ? 480000 : 90000 })

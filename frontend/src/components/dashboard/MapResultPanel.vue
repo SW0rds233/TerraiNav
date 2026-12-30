@@ -1,13 +1,13 @@
 <template>
   <header class="tn-section tn-stack">
     <div class="tn-line">
-      <h2>格 {{ code(selected.id) }} · {{ selected.cover || (relief ? '坡度' : '待核查') }}</h2>
+      <h2>{{ result.local?.layers[selected.id] ? '父格' : '格' }} {{ code(selected.id) }} · {{ selected.cover || (relief ? '坡度' : '待核查') }}</h2>
       <span class="tn-muted">{{ copyLabel || meta.label }}</span>
     </div>
     <div class="tn-segments review-tabs" role="group" aria-label="分块与判读依据">
       <button :aria-pressed="tab === 'detail'" @click="tab = 'detail'">本格依据</button>
-      <button :aria-pressed="tab === 'queue'" @click="tab = 'queue'">补查 {{ queue.length }}</button>
-      <button :aria-pressed="tab === 'all'" @click="tab = 'all'">清单 {{ result.cells.length }}</button>
+      <button :aria-pressed="tab === 'queue'" @click="tab = 'queue'">{{ result.local?.stats ? '父格补查' : '补查' }} {{ queue.length }}</button>
+      <button :aria-pressed="tab === 'all'" @click="tab = 'all'">{{ result.local?.stats ? '父格清单' : '清单' }} {{ result.cells.length }}</button>
     </div>
   </header>
   <div v-if="reviewing" v-show="tab === 'detail'" class="tn-review-host"><slot /></div>
@@ -25,7 +25,7 @@
         </div>
         <p :class="selected.score == null ? 'tn-amber' : 'tn-muted'">{{ selected.recommendation }}</p>
         <button class="tn-outline" :disabled="saving || retrying !== null" @click="emit('review')">
-          {{ copyLabel ? copyLabel + ' · 继续复核' : '人工复核' }}
+          {{ result.local?.layers[selected.id] ? '已采用子格 · ' : '' }}{{ copyLabel ? copyLabel + ' · 继续复核' : '人工复核' }}
         </button>
         <template v-if="!archived && actions.length">
           <small v-if="actions.includes('model')" class="tn-muted">重试将发送本格完整裁图，只更新失败字段，保留原判读和拒判。</small>
@@ -78,7 +78,7 @@
     </template>
     <template v-else>
       <div v-if="tab === 'all'" class="tn-line tn-section">
-        <h3>按核查分排序</h3>
+        <h3>{{ result.local?.stats ? '父格依据 · 子格另列' : '按核查分排序' }}</h3>
         <button @click="onlyKeys = !onlyKeys">{{ onlyKeys ? '查看全部' : '只看候选点' }}</button>
       </div>
       <p v-else class="tn-section tn-muted">{{ queue.length ? '先列出未评分分块，再列出辅助资料不全的分块。' : '当前没有需要补查的分块。' }}</p>
@@ -88,7 +88,7 @@
           <button :aria-pressed="cell.id === selected.id" @click="tab = 'detail'; emit('select', cell)">
             <span class="tn-order">{{ code(cell.id) }}</span>
             <span class="tn-identity">
-              <strong>{{ cell.cover || (relief ? '坡度' : '未分类') }} · {{ qualityTypes[cell.quality].label }}</strong>
+              <strong>{{ result.local?.layers[cell.id] ? '已细分 · ' : '' }}{{ cell.cover || (relief ? '坡度' : '未分类') }} · {{ qualityTypes[cell.quality].label }}</strong>
               <small>{{ must.includes(cell.id) ? '必查 · ' : '' }}{{ unresolved.includes(cell.id) ? '待核实 · ' : '' }}{{ tab === 'queue' ? cell.facts.find(f => f.status === 'failed' || f.status === 'abstained')?.reason || cell.missing
                 : cell.id === start ? '起点' : keys.has(cell.id) ? '候选巡查点' : '第 ' + (cell.row + 1) + ' 行 ' + (cell.col + 1) + ' 列' }}</small>
             </span>

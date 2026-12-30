@@ -1,3 +1,4 @@
+import type { LocalData } from '../../features/detail/localTypes'
 import type { Bounds } from './facilities'
 import type { Cell, Position } from './inspectionPlan'
 
@@ -64,6 +65,7 @@ export interface Evidence {
   prompt_version: string | null
 }
 export interface TerrainResult {
+  local?: LocalData
   snapshot_id: string
   revision: number
   evidence: Evidence
@@ -74,7 +76,7 @@ export interface TerrainResult {
   cells: AnalyzedCell[]
   image_size: [number, number]
   threat_matrix: Scores
-  patrol_points: { cell_id: number; threat_reason: string; rank: number }[]
+  patrol_points: { cell_id: number; threat_reason: string; rank: number; path?: string; child_id?: number; threat_score?: number }[]
   path_coords: [number, number][] | null
   best_path_length: number
   path_description: string
@@ -126,6 +128,7 @@ export function sample(values: Scores, y: number, x: number, raw = false): numbe
 }
 
 export function routeCells(result: TerrainResult) {
+  if (result.local?.route) return result.local.route.map(p => ({ ...result.cells[p.cell_id - 1]!, center: p.center }))
   return (result.path_coords ?? []).map(([row, col]) => result.cells[row * result.cols + col]!)
 }
 
@@ -148,7 +151,7 @@ export function verifyRegistration(result: TerrainResult, request: Bounds & {
           p.score === result.threat_matrix[p.row]![p.col] &&
           (p.missing ? p.score == null : Number.isFinite(p.score))
       }) || result.path_coords?.some(([r, c]) => !Number.isInteger(r) || !Number.isInteger(c) ||
-        result.threat_matrix[r]?.[c] == null)) {
+        (result.threat_matrix[r]?.[c] == null && !result.local?.layers[r * cols + c + 1]))) {
     throw new Error('返回的选区、网格或路径与请求不符，已停止加载该图层。')
   }
 }
@@ -196,7 +199,11 @@ export function verifyEvidence(result: TerrainResult, profile: Profile, revision
       throw new Error('判读计数与分块明细不一致。')
     }
   }
-  if (result.patrol_points.some(p => (result.cells[p.cell_id - 1]?.score ?? -1) < meta.threshold)) {
+  if (result.patrol_points.some(p => {
+    const layer = result.local?.layers[p.cell_id]
+    const score = layer ? layer.children[(p.child_id ?? 0)-1]?.score : result.cells[p.cell_id - 1]?.score
+    return (score ?? -1) < meta.threshold
+  })) {
     throw new Error('候选中存在不满足初查条件的格子。')
   }
 }

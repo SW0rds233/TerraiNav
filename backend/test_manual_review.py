@@ -26,7 +26,7 @@ class ReviewFixture(EvidenceFixture):
         self.history_url = "/api/history/" + str(response.json["history_id"])
         api.TASKS.pop(self.task_id)
         self.root_url = self.history_url + "/reviews"
-        response = self.client.post(self.root_url, headers=self.headers, json=dict(request_id="start"))
+        response = self.client.post(self.root_url, headers=self.headers, json=dict(request_id=f"start-{self.task_id}"))
         self.assertEqual(response.status_code, 200, response.data[:300])
         self.branch_id = response.json["view"]["branch_id"]
         self.branch_url = "/api/reviews/" + self.branch_id

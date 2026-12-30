@@ -18,7 +18,7 @@
 
 ### C.1 复核工作台
 
-[MapAnalysis.vue](../../frontend/src/components/dashboard/MapAnalysis.vue) 现为 194 行，负责编排地图、当前格、只读来源与右栏插槽。历史和本次归档均使用服务端返回的历史编号。原报告、采用版及临时预览分开，切换版本不重新选区。
+[MapAnalysis.vue](../../frontend/src/components/dashboard/MapAnalysis.vue) 现为 218 行，负责编排地图、当前格、只读来源与右栏插槽。历史和本次归档均使用服务端返回的历史编号。原报告、采用版及临时预览分开，切换版本不重新选区。
 
 | 职责 | 当前文件 | 单独检查 |
 |---|---|---|
@@ -29,12 +29,21 @@
 
 各项结果见[杭州 C.1 定向报告](../round-c1/README.md)。
 
+### C+ 区域和精查
+
+[useLocal.ts](../../frontend/src/features/detail/useLocal.ts) 在页面内共享当前副本和选格，右栏、地图与预览共享同一临时结果。原 Logo 与工作台外壳不变。
+
+| 职责 | 当前文件 | 单独检查 |
+|---|---|---|
+| 圈选与排除 | [RegionSketch.vue](../../frontend/src/features/detail/RegionSketch.vue)、[RegionEditor.vue](../../frontend/src/features/detail/RegionEditor.vue)、[useRegion.ts](../../frontend/src/features/detail/useRegion.ts) | [区域用例](../../frontend/tests/regions.test.mjs)核对绘制方向、排除、过期响应 |
+| 采样和证据 | [RefineEditor.vue](../../frontend/src/features/detail/RefineEditor.vue)、[useRefinement.ts](../../frontend/src/features/detail/useRefinement.ts)、[ChildEvidence.vue](../../frontend/src/features/detail/ChildEvidence.vue) | [精查用例](../../frontend/tests/localAnalysis.test.mjs)核对预算、停止、范围、像素窗和子格中心 |
+| 地图与差异 | [LocalMap.vue](../../frontend/src/features/detail/LocalMap.vue)、[localSurface.ts](../../frontend/src/features/detail/localSurface.ts)、[LocalDiff.vue](../../frontend/src/features/detail/LocalDiff.vue) | [采样用例](../../frontend/tests/localSurface.test.mjs)检查边界、空值和粗细格过渡。[杭州报告](../round-c-plus/README.md)列出跨端核对及待验证的交互 |
+
 ## 2. 下一步按职责迁移
 
 | 优先位置 | 建议拆出 | 单独调试时给什么输入 | 必须能观察到什么 |
 |---|---|---|---|
 | [MapResultPanel.vue](../../frontend/src/components/dashboard/MapResultPanel.vue) | `EvidenceList.vue`、`CellQueue.vue` | 0 分、缺图、混合缺项、已评分与只读报告 | 分项来源、评分贡献和可用动作互相一致。补查、清单与复核选中同一格 |
-| C+ 的地图 | `RegionAnnotation.vue`、`useRefinement.ts` | 父格处于边缘、子格局部缺图、跨格多边形 | 重划后标注仍指向原地理范围。单纯缩放不请求判读 |
 | [History.vue](../../frontend/src/components/dashboard/History.vue) | `InspectionRunList.vue`、`TerrainReportList.vue`、`ReportOverlay.vue` | 两类历史各自为空、加载失败、无原图和旧报告 | 一类失败不影响另一类。保留旧版下载、删除、回看与复制入口 |
 | [workbench.css](../../frontend/src/components/dashboard/workbench.css) · 418 行 | 保留颜色、外壳和响应式规则，分离业务专属图例、抽屉和列表 | 桌面低高度、窄屏抽屉、展开摘要 | 顶栏和地图固定，右栏独立滚动，折叠摘要 48px。迁移样式时再做针对性视觉检查 |
 

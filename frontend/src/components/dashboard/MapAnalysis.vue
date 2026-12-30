@@ -1,12 +1,12 @@
 <template>
-  <WorkbenchShell ref="shell" v-model:expanded="expanded" toggle="分析详情" panel-label="地形分析">
+  <WorkbenchShell ref="shell" class="terrain-desk" v-model:expanded="expanded" toggle="分析详情" panel-label="地形分析">
     <template #title>
       <input v-model.trim="taskName" aria-label="任务名称" maxlength="200" :disabled="!!region || !!reportId" placeholder="输入任务名称" />
     </template>
     <template #actions>
       <span class="tn-status">{{ status }}</span>
       <router-link v-if="reportId" class="tn-primary" to="/dashboard/history"><DeskIcon name="history" />返回历史</router-link>
-      <button v-else-if="result" class="tn-primary" :disabled="saving || retrying !== null || review.busy" @click="restart"><DeskIcon name="area" />重新选区</button>
+      <button v-else-if="result" class="tn-primary" :disabled="saving || retrying !== null || review.busy || local.run.running" @click="restart"><DeskIcon name="area" />重新选区</button>
       <button v-else class="tn-primary" :disabled="busy || !cells.length" @click="canSubmit ? submit() : settings()">
         <DeskIcon name="layers" />{{ busy ? percent + '%' : canSubmit ? '开始分析' : '连接模型' }}
       </button>
@@ -14,6 +14,10 @@
     <template #rail>
       <button @click="overview"><DeskIcon name="area" />{{ region ? '全局' : '选区' }}</button>
       <button v-if="!region && !reportId && profile !== 'relief'" @click="settings"><DeskIcon name="wave" />模型</button>
+      <button v-if="result" :disabled="review.busy || !!review.preview || saving || !!retrying || local.run.running"
+        :aria-pressed="local.active && local.tab === 'regions'" @click="local.open('regions')"><DeskIcon name="focus" />圈选</button>
+      <button v-if="result" :disabled="review.busy || !!review.preview || saving || !!retrying"
+        :aria-pressed="local.active && local.tab === 'refine'" @click="local.open('refine')"><DeskIcon name="grid" />精查</button>
       <button :disabled="!result" :aria-pressed="expanded" @click="expanded = !expanded"><DeskIcon name="route" />路线</button>
     </template>
 
@@ -27,10 +31,11 @@
     <template #summary>
       <DeskIcon name="grid" />
       <template v-if="result">
-        <strong :class="valid.length ? 'tn-mint' : 'tn-amber'">已评分 {{ valid.length }}/{{ cells.length }}</strong>
-        <span v-if="result.evidence.counts.abstained" class="tn-amber">{{ review.current ? '证据不足' : '拒判' }} {{ result.evidence.counts.abstained }}</span>
-        <span v-if="result.evidence.counts.failed" class="tn-amber">失败 {{ result.evidence.counts.failed }}</span>
-        <span v-if="result.evidence.counts.not_requested" class="tn-amber">缺图 {{ result.evidence.counts.not_requested }}</span>
+        <strong :class="counts.success ? 'tn-mint' : 'tn-amber'">已评分 {{ counts.success }}/{{ stats?.leaves ?? cells.length }}</strong>
+        <span v-if="stats" class="path-status">有分面积 {{ (stats.coverage * 100).toFixed(1) }}%</span>
+        <span v-if="counts.abstained" class="tn-amber">{{ review.current ? '证据不足' : '拒判' }} {{ counts.abstained }}</span>
+        <span v-if="counts.failed" class="tn-amber">失败 {{ counts.failed }}</span>
+        <span v-if="counts.not_requested" class="tn-amber">缺图 {{ counts.not_requested }}</span>
         <span v-if="route.length" class="path-status">路径 {{ result.best_path_length.toFixed(1) }} 格</span>
         <span v-else class="tn-amber path-status">未生成路线</span>
       </template>
@@ -44,10 +49,10 @@
             <strong>路径顺序</strong>
             <span class="tn-muted">{{ result.image_size.join(' × ') }} px · {{ review.label || '原判读 v' + result.revision }}{{ elapsed ? ' · ' + elapsed + ' s' : '' }}</span>
           </div>
-          <p v-if="route.length" class="tn-path">{{ route.map(c => c.id).join(' → ') }}</p>
+          <p v-if="route.length" class="tn-path">{{ (result.local?.route?.map(p => p.path) ?? route.map(c => c.id)).join(' → ') }}</p>
           <p v-else class="tn-amber">{{ cells[start - 1]?.missing ? '起点没有有效分值，未生成路线。' : '没有可用的候选路线。' }}</p>
           <div class="tn-line">
-            <span>最高 {{ highest }} · 均值 {{ average }}</span>
+            <span>最高 {{ stats?.highest ?? highest }} · {{ stats ? '面积均值' : '均值' }} {{ stats?.mean?.toFixed(1) ?? average }}</span>
             <a :href="reportFile(result.upload_url)" :download="result.upload_url.split('/').pop()">原图</a>
             <span v-if="review.preview" class="tn-amber">采纳后可导出</span>
             <ReviewExports v-else-if="review.current" :view="review.current" />
@@ -80,7 +85,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, provide, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
 import { useUserStore } from '../../stores/userStore'
 import WorkbenchShell from './WorkbenchShell.vue'
@@ -88,6 +93,9 @@ import DeskIcon from './DeskIcon.vue'
 import TerrainMapStage from '@/features/terrain/TerrainMapStage.vue'
 import TerrainSetupPanel from '@/features/terrain/TerrainSetupPanel.vue'
 import { useTerrainTask } from '@/features/terrain/useTerrainTask'
+import { useLocal } from '@/features/detail/useLocal'
+import { localKey } from '@/features/detail/localContext'
+import '@/features/detail/local.css'
 import { useReview } from '@/features/review/useReview'
 import { reviewService } from '@/features/review/reviewService'
 import ReviewPanel from '@/features/review/ReviewPanel.vue'
@@ -121,6 +129,17 @@ const result = computed(() => review.result)
 const status = computed(() => review.label || sourceStatus.value)
 const cells = computed(() => result.value?.cells ?? sourceCells.value)
 const selected = computed(() => result.value?.cells[(sourceSelected.value?.id ?? 1) - 1])
+const local = useLocal(review, {
+  selected: () => selected.value?.id ?? 1, session: () => session.value,
+  select: id => { sourceSelected.value = source.value?.cells[id - 1] },
+  zoom: zoomTo, overview, panel: show => {
+    if (show) { inspector.value?.showDetail(); shell.value?.showPanel() }
+    else shell.value?.hidePanel()
+  },
+})
+provide(localKey, local)
+const stats = computed(() => result.value?.local?.stats)
+const counts = computed(() => stats.value?.counts ?? result.value!.evidence.counts)
 const reportFile = useReportMedia(() => {
   const data = result.value
   if (!data) return []
@@ -133,7 +152,11 @@ const highest = computed(() => valid.value.length ? Math.max(...valid.value).toF
 const route = computed(() => result.value ? routeCells(result.value) : [])
 
 function allowExit() {
-  return !review.busy && ((!review.dirty && !review.preview) || window.confirm('将离开复核，未保存的待审变动和预览会丢失。继续吗？'))
+  if (local.run.running) {
+    if (!window.confirm('离开将停止本批后续请求，已发送的子格可能计费。继续吗？')) return false
+    local.run.stop()
+  }
+  return !review.busy && ((!review.dirty && !review.preview && !local.region.hit) || window.confirm('将离开复核，未保存的待审变动、圈选和预览会丢失。继续吗？'))
 }
 onBeforeRouteLeave(allowExit)
 onBeforeRouteUpdate(allowExit)
@@ -159,6 +182,7 @@ function focus(cell: TerrainCell) {
 function choose(cell: TerrainCell) {
   if (busy.value || (reportId && !result.value)) return
   if (!result.value) { start.value = cell.id; return }
+  if (local.mapSelect(cell.id, undefined)) return
   sourceSelected.value = source.value?.cells[cell.id - 1]
   review.choose(cell.id)
   inspector.value?.showDetail()
