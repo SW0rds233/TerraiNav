@@ -206,8 +206,9 @@ class PathPlanner:
 
         def __init__(
             self, points, ant_num=50, max_iter=200, alpha=1, beta=5, rho=0.1, Q=100,
-            patience: int = 30
+            patience: int = 30, rng=None
         ):
+            self.rng = np.random if rng is None else rng
             self.points = np.array(points)
             self.point_num = len(points)
             self.ant_num = ant_num
@@ -267,10 +268,10 @@ class PathPlanner:
                 prob_sum = prob.sum()
                 if prob_sum < 1e-12:
                     remaining = np.where(~visited_mask)[0]
-                    next_p = np.random.choice(remaining)
+                    next_p = self.rng.choice(remaining)
                 else:
                     prob /= prob_sum
-                    next_p = np.random.choice(self.point_num, p=prob)
+                    next_p = self.rng.choice(self.point_num, p=prob)
                 path.append(next_p)
                 visited_mask[next_p] = True
             path.append(0)

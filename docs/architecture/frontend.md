@@ -4,9 +4,9 @@
 
 ## 1. C.1 前已拆出的模块
 
-以 C 轮提交为起点，保留 [DashboardView](../../frontend/src/views/DashboardView.vue) 的工作台缓存、[路由入口](../../frontend/src/router/index.ts)、[WorkbenchShell](../../frontend/src/components/dashboard/WorkbenchShell.vue)、原 Logo 和现有样式。此次未实现人工复核功能。
+以 C 轮提交为起点，保留 [DashboardView](../../frontend/src/views/DashboardView.vue) 的工作台缓存、[路由入口](../../frontend/src/router/index.ts)、[WorkbenchShell](../../frontend/src/components/dashboard/WorkbenchShell.vue)、原 Logo 和现有样式。下表保留前置整理时的行数。C.1 的复核模块列于表后。
 
-| 页面 | C 轮 → 本次行数 | 留在页面的工作 | 抽出的模块 |
+| 页面 | C 轮 → 前置整理行数 | 留在页面的工作 | 抽出的模块 |
 |---|---:|---|---|
 | [MapAnalysis.vue](../../frontend/src/components/dashboard/MapAnalysis.vue) | 388 → 151 | 页面装配、选中格与地图联动 | [TerrainMapStage.vue](../../frontend/src/features/terrain/TerrainMapStage.vue) 和 [useTerrainLayers.ts](../../frontend/src/features/terrain/useTerrainLayers.ts) 管图层，[TerrainSetupPanel.vue](../../frontend/src/features/terrain/TerrainSetupPanel.vue) 管选区与模型连接，[useTerrainTask.ts](../../frontend/src/features/terrain/useTerrainTask.ts) 管等待、重试、归档与只读恢复 |
 | [InspectionWorkspace.vue](../../frontend/src/components/dashboard/InspectionWorkspace.vue) | 552 → 233 | 地图、列表、焦点、保存跳转与重划确认 | [useInspectionRun.ts](../../frontend/src/features/inspection/useInspectionRun.ts) 管任务和回填，[useFacilitySelection.ts](../../frontend/src/features/inspection/useFacilitySelection.ts) 管设施与选择工具，[PointDetails.vue](../../frontend/src/features/inspection/PointDetails.vue) 管详情，[useInspectionPlans.ts](../../frontend/src/features/inspection/useInspectionPlans.ts) 与 [InspectionStrategyPanel.vue](../../frontend/src/features/inspection/InspectionStrategyPanel.vue) 管策略 |
@@ -16,12 +16,24 @@
 
 **巡查接口。** 页面先将 v1 格号或 v2 设施编号解析为带坐标的访问点，再交给策略模块。输入是起点、按录入顺序排列的全部点和当前到期点。模块复用 [plan](../../frontend/src/components/dashboard/inspectionPlan.ts)，例行计划访问全部点，复查计划按时限筛选。切换策略无须访问地图、账户或模型。面板只传回速度、预算和策略选择。只读回看锁定参数。
 
+### C.1 复核工作台
+
+[MapAnalysis.vue](../../frontend/src/components/dashboard/MapAnalysis.vue) 现为 194 行，负责编排地图、当前格、只读来源与右栏插槽。历史和本次归档均使用服务端返回的历史编号。原报告、采用版及临时预览分开，切换版本不重新选区。
+
+| 职责 | 当前文件 | 单独检查 |
+|---|---|---|
+| 副本、待审和采纳 | [useReview.ts](../../frontend/src/features/review/useReview.ts)、[verifyReview.ts](../../frontend/src/features/review/verifyReview.ts)、[reviewService.ts](../../frontend/src/features/review/reviewService.ts) | [副本用例](../../frontend/tests/manualReview.test.mjs)核对初判、取消、响应丢失、旧草稿与切换历史 |
+| 依据及操作 | [ReviewPanel.vue](../../frontend/src/features/review/ReviewPanel.vue)、[FieldEvidence.vue](../../frontend/src/features/review/FieldEvidence.vue)、[ReviewEditor.vue](../../frontend/src/features/review/ReviewEditor.vue)、[ReviewSelection.vue](../../frontend/src/features/review/ReviewSelection.vue) | 区分事实、待核实线索和必查事项，逐项决定是否预览 |
+| 定向重判 | [ModelReview.vue](../../frontend/src/features/review/ModelReview.vue)、[useRejudge.ts](../../frontend/src/features/review/useRejudge.ts) | [发送清单用例](../../frontend/tests/rejudge.test.mjs)覆盖发送确认、会话与选格变化、迟到响应 |
+| 差异、回看与导出 | [ReviewDiff.vue](../../frontend/src/features/review/ReviewDiff.vue)、[RevisionHistory.vue](../../frontend/src/features/review/RevisionHistory.vue)、[ReviewExports.vue](../../frontend/src/features/review/ReviewExports.vue) | [地图用例](../../frontend/tests/reviewMap.test.mjs)验证拖动分隔线的裁切与空值标记。实际布局及下载仍需浏览器验证 |
+
+各项结果见[杭州 C.1 定向报告](../round-c1/README.md)。
+
 ## 2. 下一步按职责迁移
 
 | 优先位置 | 建议拆出 | 单独调试时给什么输入 | 必须能观察到什么 |
 |---|---|---|---|
 | [MapResultPanel.vue](../../frontend/src/components/dashboard/MapResultPanel.vue) | `EvidenceList.vue`、`CellQueue.vue` | 0 分、缺图、混合缺项、已评分与只读报告 | 分项来源、评分贡献和可用动作互相一致。补查、清单与复核选中同一格 |
-| C.1 的新模块 | `features/review/ReviewPanel.vue`、`FieldEditor.vue`、`ReviewDiff.vue`、`useReviewDraft.ts` | 同一基准版本的原始事实、人工意见及预览响应 | 保存草稿不改变已采用分数。只在用户确认后替换版本。冲突可定位到具体字段 |
 | C+ 的地图 | `RegionAnnotation.vue`、`useRefinement.ts` | 父格处于边缘、子格局部缺图、跨格多边形 | 重划后标注仍指向原地理范围。单纯缩放不请求判读 |
 | [History.vue](../../frontend/src/components/dashboard/History.vue) | `InspectionRunList.vue`、`TerrainReportList.vue`、`ReportOverlay.vue` | 两类历史各自为空、加载失败、无原图和旧报告 | 一类失败不影响另一类。保留旧版下载、删除、回看与复制入口 |
 | [workbench.css](../../frontend/src/components/dashboard/workbench.css) · 418 行 | 保留颜色、外壳和响应式规则，分离业务专属图例、抽屉和列表 | 桌面低高度、窄屏抽屉、展开摘要 | 顶栏和地图固定，右栏独立滚动，折叠摘要 48px。迁移样式时再做针对性视觉检查 |

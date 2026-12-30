@@ -58,6 +58,8 @@
             <div class="history-actions">
               <router-link class="btn" v-if="task.report_url === '/api/history/' + task.id + '/terrain'"
                 :to="{ name: 'terrain-analysis', query: { report: task.id } }">查看判读依据</router-link>
+              <router-link class="btn" v-if="task.report_url === '/api/history/' + task.id + '/terrain'"
+                :to="{ name: 'terrain-analysis', query: { report: task.id, review: '1' } }">人工复核</router-link>
               <button class="btn" @click="toggleDetail(task)">
                 {{ expandedTaskId === task.id ? '收起详情' : '查看详情' }}
               </button>

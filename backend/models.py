@@ -145,6 +145,29 @@ class EvidenceRevision(Base):
     created_at = Column(DateTime, default=_utcnow, nullable=False)
 
 
+class ReviewDraft(Base):
+    """One optimistic draft per branch, separate from the adopted revision."""
+    __tablename__ = "review_drafts"
+    branch_id = Column(String(32), ForeignKey("evidence_branches.id"), primary_key=True)
+    base_revision = Column(Integer, nullable=False)
+    generation = Column(Integer, nullable=False)
+    payload = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=False)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
+class ReviewAdvice(Base):
+    """A model suggestion is never an effective observation until explicitly adopted."""
+    __tablename__ = "review_advice"
+    id = Column(String(64), primary_key=True)
+    branch_id = Column(String(32), ForeignKey("evidence_branches.id"), index=True, nullable=False)
+    base_revision = Column(Integer, nullable=False)
+    cell_id = Column(Integer, nullable=False)
+    request_id = Column(String(64), nullable=False)
+    status = Column(String(16), nullable=False)
+    payload = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=False)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
 class History(Base):
     __tablename__ = "history"
 

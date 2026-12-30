@@ -2,7 +2,7 @@
   <header class="tn-section tn-stack">
     <div class="tn-line">
       <h2>格 {{ code(selected.id) }} · {{ selected.cover || (relief ? '坡度' : '待核查') }}</h2>
-      <span class="tn-muted">{{ meta.label }}</span>
+      <span class="tn-muted">{{ copyLabel || meta.label }}</span>
     </div>
     <div class="tn-segments review-tabs" role="group" aria-label="分块与判读依据">
       <button :aria-pressed="tab === 'detail'" @click="tab = 'detail'">本格依据</button>
@@ -10,7 +10,8 @@
       <button :aria-pressed="tab === 'all'" @click="tab = 'all'">清单 {{ result.cells.length }}</button>
     </div>
   </header>
-  <div ref="scroll" class="tn-scroll">
+  <div v-if="reviewing" v-show="tab === 'detail'" class="tn-review-host"><slot /></div>
+  <div ref="scroll" v-show="!reviewing || tab !== 'detail'" class="tn-scroll">
     <template v-if="tab === 'detail'">
       <section class="tn-section tn-stack">
         <div class="tn-cell-summary">
@@ -23,6 +24,9 @@
           </div>
         </div>
         <p :class="selected.score == null ? 'tn-amber' : 'tn-muted'">{{ selected.recommendation }}</p>
+        <button class="tn-outline" :disabled="saving || retrying !== null" @click="emit('review')">
+          {{ copyLabel ? copyLabel + ' · 继续复核' : '人工复核' }}
+        </button>
         <template v-if="!archived && actions.length">
           <small v-if="actions.includes('model')" class="tn-muted">重试将发送本格完整裁图，只更新失败字段，保留原判读和拒判。</small>
           <small v-if="actions.includes('dem')" class="tn-muted">补高程不调用模型。</small>
@@ -40,19 +44,20 @@
         <div class="tn-line"><h3>分项依据</h3><small>{{ selected.score == null ? '未评分，不参与选点' : '候选门槛 ≥ ' + meta.threshold + ' 分' }}</small></div>
         <div class="fact" v-for="f in facts" :key="f.key">
           <div class="tn-line">
-            <span>{{ f.label }}</span>
+            <span>{{ f.label }}{{ f.locked ? ' · 已锁' : '' }}</span>
             <strong :class="{ 'tn-amber': f.status !== 'success' }">{{ value(f) }}
               <span class="tn-mint" v-if="f.points != null"> +{{ f.points }} / {{ f.maximum }}</span>
             </strong>
           </div>
           <p class="tn-muted">{{ f.reason || f.evidence }}</p>
+          <small v-if="f.review">{{ f.source }} · {{ f.review.origin }} · v{{ f.review.revision }}</small>
           <small v-if="f.samples_m">西 {{ f.samples_m.west }} · 东 {{ f.samples_m.east }} · 北 {{ f.samples_m.north }} · 南 {{ f.samples_m.south }} m</small>
         </div>
         <p class="tn-muted">{{ relief ? '坡度按 40° 折算为 100 分，超过 40° 封顶。' : '主类与两项线索均须有依据。高程和坡度仅供参考。' }}分值仅用于初查排序。</p>
         <p v-if="reason" class="tn-mint">{{ reason }}</p>
       </section>
       <details class="tn-section" :key="selected.id">
-        <summary>来源与版本 · v{{ result.revision }}</summary>
+        <summary>原始判读 v{{ result.revision }}{{ copyLabel ? ' · ' + copyLabel : '' }}</summary>
         <div class="tn-stack tn-muted">
           <div>
             <p>{{ meta.source }} · z{{ meta.zoom }}</p>
@@ -84,7 +89,7 @@
             <span class="tn-order">{{ code(cell.id) }}</span>
             <span class="tn-identity">
               <strong>{{ cell.cover || (relief ? '坡度' : '未分类') }} · {{ qualityTypes[cell.quality].label }}</strong>
-              <small>{{ tab === 'queue' ? cell.facts.find(f => f.status === 'failed' || f.status === 'abstained')?.reason || cell.missing
+              <small>{{ must.includes(cell.id) ? '必查 · ' : '' }}{{ unresolved.includes(cell.id) ? '待核实 · ' : '' }}{{ tab === 'queue' ? cell.facts.find(f => f.status === 'failed' || f.status === 'abstained')?.reason || cell.missing
                 : cell.id === start ? '起点' : keys.has(cell.id) ? '候选巡查点' : '第 ' + (cell.row + 1) + ' 行 ' + (cell.col + 1) + ' 列' }}</small>
             </span>
             <strong :class="{ 'tn-amber': cell.missing }">{{ score(cell) }}</strong>
@@ -93,7 +98,7 @@
       </ul>
     </template>
   </div>
-  <footer class="tn-section tn-stack">
+  <footer v-show="!reviewing || tab !== 'detail'" class="tn-section tn-stack">
     <p class="tn-muted" role="status">候选 {{ keys.size }} 处 · {{ retrying ? '正在补查格 ' + code(retrying) : saved }}</p>
     <button v-if="archiveFailed" class="tn-outline" :disabled="saving || retrying !== null" @click="emit('archive')">重新保存本版</button>
     <button class="tn-primary" @click="emit('route')"><DeskIcon name="route" />查看路线与导出</button>
@@ -106,10 +111,11 @@ import DeskIcon from './DeskIcon.vue'
 import { reviewQueue, retryActions, qualityTypes, type Retry, type AnalyzedCell, type Fact, type TerrainResult } from './terrainGrid'
 const props = defineProps<{
   original: string; result: TerrainResult; selected: AnalyzedCell; start: number; saved: string
+  reviewing: boolean; copyLabel: string; must: number[]; unresolved: number[]
   archived: boolean; archiveFailed: boolean; retrying: number | null; saving: boolean
 }>()
 const emit = defineEmits<{
-  select: [cell: AnalyzedCell]; focus: [cell: AnalyzedCell]; retry: [cell: AnalyzedCell, action: Retry]; home: []; route: []; archive: []
+  select: [cell: AnalyzedCell]; focus: [cell: AnalyzedCell]; retry: [cell: AnalyzedCell, action: Retry]; home: []; route: []; archive: []; review: []
 }>()
 const code = (id: number) => String(id).padStart(2, '0')
 const score = (cell: AnalyzedCell) => cell.score?.toFixed(1).replace(/\.0$/, '') ?? '—'

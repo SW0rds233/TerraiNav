@@ -46,6 +46,7 @@ from database import get_db, init_db, UserManager, HistoryManager
 from models import EvidenceBranch
 from terrainav.storage.assets import ReportFiles, references
 from terrainav.storage.reports import archive_report, read_report
+from terrainav.review.routes import review_routes
 
 # ========================== 配置 ==========================
 logging.basicConfig(
@@ -130,6 +131,10 @@ def session_analyzer(owner):
         analyzer = _analyzers.get(request.headers.get("X-Session-Token"))
     bound_owner = getattr(analyzer, "account_id", None)
     return analyzer if bound_owner is None or bound_owner == owner else None
+
+
+app.register_blueprint(review_routes(lambda: get_db(), lambda: ReportFiles(UPLOAD_FOLDER, OUTPUT_FOLDER),
+                                     session_analyzer))
 
 
 def owns_map_task(task):

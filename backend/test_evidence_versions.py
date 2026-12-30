@@ -161,7 +161,8 @@ class EvidenceVersions(EvidenceFixture, unittest.TestCase):
         path = "sqlite:///" + (self.root / "baseline.sqlite").as_posix()
         engine = create_engine(path)
         self.addCleanup(engine.dispose)
-        additions = {"terrain_report_files", "evidence_branches", "evidence_revisions"}
+        additions = {"terrain_report_files", "evidence_branches", "evidence_revisions",
+                     "review_drafts", "review_advice"}
         old = [t for t in Base.metadata.sorted_tables if t.name not in additions]
         Base.metadata.create_all(engine, tables=old)
         with engine.begin() as conn:

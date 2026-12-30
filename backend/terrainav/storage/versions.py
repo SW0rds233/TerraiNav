@@ -27,6 +27,8 @@ class Revision:
     revision: int
     parent_revision: int | None
     observations: list
+    review: dict
+    created_at: str
 
 
 def _savepoint(db):
@@ -103,11 +105,15 @@ def read_revision(db, owner, branch_id, revision=None):
     record = db.get(EvidenceRevision, (branch_id, number))
     if not record:
         raise LookupError("没有可读取的版本")
+    data = unpack(record.payload)
+    # Pre-C.1 payloads were bare observation lists.
+    observations, review = (data, {}) if isinstance(data, list) else (data["observations"], data["review"])
     return Revision(branch.history_id, source.snapshot_id, source.revision, number,
-                    record.parent_revision, unpack(record.payload))
+                    record.parent_revision, observations, review,
+                    record.created_at.replace(tzinfo=None).isoformat() + "Z")
 
 
-def append_revision(db, owner, branch_id, expected, request_id, observations):
+def append_revision(db, owner, branch_id, expected, request_id, observations, *, review=None):
     """Advance the head once. Replays return the originally committed version."""
     _check_request(request_id)
     _owned_branch(db, owner, branch_id)
@@ -116,7 +122,11 @@ def append_revision(db, owner, branch_id, expected, request_id, observations):
     base = db.get(EvidenceRevision, (branch_id, expected))
     if not base:
         raise RevisionConflict("基准版本不存在")
-    normal = _observations(observations, len(unpack(base.payload)))
+    data = unpack(base.payload)
+    count = len(data if isinstance(data, list) else data["observations"])
+    normal = _observations(observations, count)
+    if review is not None:
+        normal = dict(observations=normal, review=review)
     head = db.query(EvidenceBranch).filter_by(id=branch_id, user_id=owner, head_revision=expected)
     operation = db.query(EvidenceRevision).filter_by(branch_id=branch_id, request_id=request_id)
     payload = pack(normal)

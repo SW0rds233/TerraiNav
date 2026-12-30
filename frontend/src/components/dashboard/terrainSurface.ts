@@ -45,7 +45,7 @@ function paletteTable(palette: Palette) {
 
 // The raster is tied to the snapshot. Pan/zoom, opacity and the comparison
 // divider only transform the cached overlay. No per-frame heatmap synthesis.
-export function surfaceImage(values: Scores, mode: ScoreSurface, palette: Palette, size: [number, number]) {
+export function surfaceImage(values: Scores, mode: ScoreSurface, palette: Palette, size: [number, number], hatchMissing = false) {
   const canvas = document.createElement('canvas')
   const ratio = Math.min(1, 1600 / Math.max(...size))
   const width = canvas.width = Math.max(1, Math.round(size[0] * ratio))
@@ -60,6 +60,15 @@ export function surfaceImage(values: Scores, mode: ScoreSurface, palette: Palett
     for (let x = 0; x < width; x++) {
       const v = sample(values, (y + 0.5) * rows / height, (x + 0.5) * cols / width, mode === 'raw')
       if (v == null) {
+        // In split view the hatch must be clipped with its own revision.
+        if (hatchMissing) {
+          const i = (y * width + x) * 4
+          const stripe = (x + y) % 9 < 2
+          pixels.data[i] = stripe ? 151 : 13
+          pixels.data[i + 1] = stripe ? 173 : 22
+          pixels.data[i + 2] = stripe ? 193 : 38
+          pixels.data[i + 3] = 240
+        }
         left = previous[x] = -1
         continue
       }

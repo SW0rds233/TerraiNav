@@ -6,7 +6,7 @@
     <template #actions>
       <span class="tn-status">{{ status }}</span>
       <router-link v-if="reportId" class="tn-primary" to="/dashboard/history"><DeskIcon name="history" />返回历史</router-link>
-      <button v-else-if="result" class="tn-primary" :disabled="saving || retrying !== null" @click="reset"><DeskIcon name="area" />重新选区</button>
+      <button v-else-if="result" class="tn-primary" :disabled="saving || retrying !== null || review.busy" @click="restart"><DeskIcon name="area" />重新选区</button>
       <button v-else class="tn-primary" :disabled="busy || !cells.length" @click="canSubmit ? submit() : settings()">
         <DeskIcon name="layers" />{{ busy ? percent + '%' : canSubmit ? '开始分析' : '连接模型' }}
       </button>
@@ -20,6 +20,7 @@
     <template #map>
       <TerrainMapStage ref="map" :original="original" :tile-source="tileSource" :region="region" :bounds="bounds"
         :cells="cells" :result="result" :rows="rows" :cols="cols" :start="start" :selected="selected?.id"
+        :before="review.previous" :must="review.summary?.must" :marked="review.visible && review.multiple ? review.selectedIds : undefined"
         @bounds="viewport = $event" @select="choose" @error="error = $event" />
     </template>
 
@@ -27,7 +28,7 @@
       <DeskIcon name="grid" />
       <template v-if="result">
         <strong :class="valid.length ? 'tn-mint' : 'tn-amber'">已评分 {{ valid.length }}/{{ cells.length }}</strong>
-        <span v-if="result.evidence.counts.abstained" class="tn-amber">拒判 {{ result.evidence.counts.abstained }}</span>
+        <span v-if="result.evidence.counts.abstained" class="tn-amber">{{ review.current ? '证据不足' : '拒判' }} {{ result.evidence.counts.abstained }}</span>
         <span v-if="result.evidence.counts.failed" class="tn-amber">失败 {{ result.evidence.counts.failed }}</span>
         <span v-if="result.evidence.counts.not_requested" class="tn-amber">缺图 {{ result.evidence.counts.not_requested }}</span>
         <span v-if="route.length" class="path-status">路径 {{ result.best_path_length.toFixed(1) }} 格</span>
@@ -41,15 +42,17 @@
         <template v-if="result">
           <div class="tn-line">
             <strong>路径顺序</strong>
-            <span class="tn-muted">{{ result.image_size.join(' × ') }} px · v{{ result.revision }}{{ elapsed ? ' · ' + elapsed + ' s' : '' }}</span>
+            <span class="tn-muted">{{ result.image_size.join(' × ') }} px · {{ review.label || '原判读 v' + result.revision }}{{ elapsed ? ' · ' + elapsed + ' s' : '' }}</span>
           </div>
           <p v-if="route.length" class="tn-path">{{ route.map(c => c.id).join(' → ') }}</p>
           <p v-else class="tn-amber">{{ cells[start - 1]?.missing ? '起点没有有效分值，未生成路线。' : '没有可用的候选路线。' }}</p>
           <div class="tn-line">
             <span>最高 {{ highest }} · 均值 {{ average }}</span>
             <a :href="reportFile(result.upload_url)" :download="result.upload_url.split('/').pop()">原图</a>
-            <a :href="reportFile(result.heatmap_url)" :download="result.heatmap_url.split('/').pop()">经典热图</a>
-            <a v-if="result.pathmap_url" :href="reportFile(result.pathmap_url)" :download="result.pathmap_url.split('/').pop()">路线图</a>
+            <span v-if="review.preview" class="tn-amber">采纳后可导出</span>
+            <ReviewExports v-else-if="review.current" :view="review.current" />
+            <a v-else :href="reportFile(result.heatmap_url)" :download="result.heatmap_url.split('/').pop()">经典热图</a>
+            <a v-if="!review.current && result.pathmap_url" :href="reportFile(result.pathmap_url)" :download="result.pathmap_url.split('/').pop()">路线图</a>
           </div>
           <small>以网格为单位计算直线距离，未校验现场通行条件。热图和路线分别导出为透明图。</small>
         </template>
@@ -58,9 +61,13 @@
     </template>
 
     <p v-if="error" role="alert" class="tn-error">{{ error }}</p>
-    <MapResultPanel ref="inspector" :original="original" v-if="result && selected" :result="result" :selected="selected" :start="start" :saved="saved"
-      :archived="!!reportId" :archive-failed="archiveFailed" @archive="persist" :retrying="retrying" :saving="saving" @retry="retry"
-      @select="choose" @focus="focus" @home="overview" @route="expanded = true; map?.showRoute(); shell?.hidePanel()" />
+    <MapResultPanel ref="inspector" :original="original" v-if="source && result && selected" :result="result" :selected="selected" :start="start" :saved="review.label || saved"
+      :reviewing="review.visible" :copy-label="review.label" :must="review.summary?.must ?? []" :unresolved="review.summary?.pending ?? []" @review="review.open()"
+      :archived="!!reportId || !!review.current" :archive-failed="archiveFailed" @archive="persist" :retrying="retrying" :saving="saving" @retry="retryOriginal"
+      @select="choose" @focus="focus" @home="overview" @route="expanded = true; map?.showRoute(); shell?.hidePanel()">
+      <ReviewPanel v-model:session="session" :review="review" :history-id="historyId" :source="source"
+        :cell-id="selected.id" :original="original" @focus="zoomTo" @locate="locate" />
+    </MapResultPanel>
     <div class="tn-section" v-else-if="reportId">
       <p v-if="!error">正在加载判读记录…</p>
       <router-link v-else to="/dashboard/history">返回历史</router-link>
@@ -74,19 +81,24 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
 import { useUserStore } from '../../stores/userStore'
 import WorkbenchShell from './WorkbenchShell.vue'
 import DeskIcon from './DeskIcon.vue'
 import TerrainMapStage from '@/features/terrain/TerrainMapStage.vue'
 import TerrainSetupPanel from '@/features/terrain/TerrainSetupPanel.vue'
 import { useTerrainTask } from '@/features/terrain/useTerrainTask'
+import { useReview } from '@/features/review/useReview'
+import { reviewService } from '@/features/review/reviewService'
+import ReviewPanel from '@/features/review/ReviewPanel.vue'
+import ReviewExports from '@/features/review/ReviewExports.vue'
 import MapResultPanel from './MapResultPanel.vue'
-import { routeCells, type TerrainCell } from './terrainGrid'
+import { routeCells, type Retry, type TerrainCell } from './terrainGrid'
 import { useReportMedia } from '@/shared/http/useReportMedia'
 import { failure, readReportFile } from '@/shared/http/client'
 import * as terrainService from './terrainService'
 
+const enterReview = useRoute().query.review === '1'
 const reportId = String(useRoute().query.report || '')
 const inspector = ref<InstanceType<typeof MapResultPanel> | null>(null)
 const shell = ref<InstanceType<typeof WorkbenchShell> | null>(null)
@@ -97,16 +109,22 @@ const user = useUserStore()
 const {
   taskName, session, viewport, region, bounds, rows, cols, start, tileSource, busy, visualProfile,
   profile, canSubmit, retrying, saving, progress, percent, elapsed, error, saved, archiveFailed,
-  result, selected, status, cells, recent, reset, open, submit, retry, persist,
+  result: source, selected: sourceSelected, status: sourceStatus, cells: sourceCells, historyId,
+  recent, reset, open, submit, retry, persist,
 } = useTerrainTask(terrainService, {
   reportId, account: () => user.user.id, failure,
   sessionToken: () => localStorage.getItem('terrainav_session_token') || '',
   forgetSession: () => localStorage.removeItem('terrainav_session_token'),
 })
+const review = useReview(reviewService, { source: () => source.value, history: () => historyId.value, failure })
+const result = computed(() => review.result)
+const status = computed(() => review.label || sourceStatus.value)
+const cells = computed(() => result.value?.cells ?? sourceCells.value)
+const selected = computed(() => result.value?.cells[(sourceSelected.value?.id ?? 1) - 1])
 const reportFile = useReportMedia(() => {
   const data = result.value
   if (!data) return []
-  return expanded.value ? [data.upload_url, data.heatmap_url, data.pathmap_url] : [data.upload_url]
+  return expanded.value && !review.current ? [data.upload_url, data.heatmap_url, data.pathmap_url] : [data.upload_url]
 }, readReportFile, () => { error.value = '部分归档图片不可用，仍可查看分块证据。' })
 const original = computed(() => result.value && reportFile(result.value.upload_url) || '')
 const valid = computed(() => cells.value.flatMap(c => c.score == null ? [] : [c.score]))
@@ -114,6 +132,16 @@ const average = computed(() => valid.value.length ? (valid.value.reduce((a,b) =>
 const highest = computed(() => valid.value.length ? Math.max(...valid.value).toFixed(1) : '—')
 const route = computed(() => result.value ? routeCells(result.value) : [])
 
+function allowExit() {
+  return !review.busy && ((!review.dirty && !review.preview) || window.confirm('将离开复核，未保存的待审变动和预览会丢失。继续吗？'))
+}
+onBeforeRouteLeave(allowExit)
+onBeforeRouteUpdate(allowExit)
+function restart() { if (allowExit()) reset() }
+function retryOriginal(cell: TerrainCell, action: Retry) {
+  const originalCell = source.value?.cells[cell.id - 1]
+  if (originalCell && !review.current) void retry(originalCell, action)
+}
 function settings() {
   shell.value?.showPanel()
   setup.value?.settings()
@@ -131,14 +159,29 @@ function focus(cell: TerrainCell) {
 function choose(cell: TerrainCell) {
   if (busy.value || (reportId && !result.value)) return
   if (!result.value) { start.value = cell.id; return }
-  selected.value = result.value.cells[cell.id - 1]
+  sourceSelected.value = source.value?.cells[cell.id - 1]
+  review.choose(cell.id)
   inspector.value?.showDetail()
   shell.value?.showPanel()
 }
 
-watch(result, (data, previous) => {
+function zoomTo(id: number) {
+  const cell = result.value?.cells[id - 1]
+  if (cell) focus(cell)
+}
+function locate(id: number) {
+  sourceSelected.value = source.value?.cells[id - 1]
+  zoomTo(id)
+}
+watch(source, (data, previous) => {
   if (!data) expanded.value = false
-  else if (!previous) overview()
+  else if (!previous) {
+    overview()
+    if (reportId && enterReview) {
+      shell.value?.showPanel()
+      void review.open()
+    }
+  }
 }, { flush: 'post' })
 watch(error, value => { if (value) shell.value?.showPanel() })
 onMounted(open)

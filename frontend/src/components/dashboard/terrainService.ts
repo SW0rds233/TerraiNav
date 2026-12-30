@@ -38,7 +38,8 @@ export async function saveAnalysis(result: TerrainResult, name: string, signal: 
   const { data } = await axios.post(service + '/api/analyze_map_region/' + result.snapshot_id + '/archive', {
     revision: result.revision, name: name.trim() || '地形核查',
   }, { headers: accountHeaders(), signal, timeout: 20000 })
-  if (!data.success) throw new Error(data.error || '历史记录保存失败')
+  if (!data.success || !Number.isInteger(data.history_id)) throw new Error(data.error || '历史记录保存失败')
+  return data.history_id as number
 }
 
 export async function retryCell(previous: TerrainResult, cell: AnalyzedCell, action: Retry, region: RegionRequest,

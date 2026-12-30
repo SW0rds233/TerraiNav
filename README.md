@@ -18,7 +18,7 @@
 
 [TerraiNav 全面升级计划](TerraiNav-全面升级计划.md)整理了从地形判读到巡查编排的现状、杭州算例、改造顺序和验收方法。A+ 轮提供[连续热力图](demo/index.html)、[单格放大](demo/index.html#focus)、[局部细分示例](demo/index.html#fine)与[设计评审报告](demo/README.md)。直接在浏览器打开本地 HTML 即可预览。原[前端落地方案](TerraiNav-项目评估与前端落地方案.md)保留作迁移参考。A+ 设计已确认，B 轮已迁移正式工作台，见[杭州配准与工作台测试报告](docs/round-b/README.md)。C 轮已接入逐项判读、独立不确定性图层和单格补查，见[杭州证据与补查测试报告](docs/round-c/README.md)。
 
-C.1 前置整理已落地。参阅[代码结构与实施顺序](docs/architecture/README.md)和[杭州定向检查与数据库升级说明](docs/pre-c1/README.md)。工作台已分离任务、图层和设施选择，后端支持从归档派生独立证据版本。人工复核界面与智能重判仍在计划中。
+C.1 已接入人工复核并获确认。从带逐格证据的「历史记录 → 人工复核」创建独立副本，或在分析结果的「本格依据」打开复核。可修正事实、补全拒判、登记必查、选择性地请求模型核对，再预览分数、候选和路线变化。采纳和撤销均保留版本。详见[杭州测试报告与体验步骤](docs/round-c1/README.md)、[代码结构](docs/architecture/README.md)和[前置整理及数据库升级说明](docs/pre-c1/README.md)。
 
 ## 核心功能
 

@@ -1,0 +1,10 @@
+{
+  "rows": 3,
+  "cols": 5,
+  "cases": [
+    { "cell_id": 8, "field": "boundary", "action": "set", "value": "单一", "before": null, "after": 50 },
+    { "cell_id": 1, "field": "features", "action": "set", "value": "未见", "before": 50, "after": 30 },
+    { "cell_id": 2, "field": "must", "action": "add", "before": 0, "after": 0 },
+    { "cell_id": 4, "field": "boundary", "action": "confirm", "lock": true, "before": 100, "after": 100 }
+  ]
+}

@@ -27,7 +27,7 @@ const hatch = 'data:image/svg+xml,' + encodeURIComponent(
   '<rect width="100%" height="100%" fill="url(#p)"/></svg>')
 
 export function gridCell(group: L.LayerGroup, cell: Cell, grid: boolean, active: boolean,
-                         marked: boolean, onClick: (position: Position) => void, showMissing = true) {
+                         marked: boolean, onClick: (position: Position) => void, showMissing = true, showMissingLabel = true) {
   const bounds: L.LatLngBoundsExpression = [cell.nw, cell.se]
   if (showMissing && cell.missing) L.imageOverlay(hatch, bounds, { zIndex: 4 }).addTo(group)
   const rect = L.rectangle(bounds, {
@@ -37,7 +37,7 @@ export function gridCell(group: L.LayerGroup, cell: Cell, grid: boolean, active:
     bubblingMouseEvents: false,
   }).addTo(group)
   rect.on('click', (event: L.LeafletMouseEvent) => onClick([event.latlng.lat, event.latlng.lng]))
-  if (showMissing && cell.missing) {
+  if (showMissing && showMissingLabel && cell.missing) {
     const label = cell.missing.includes('影像') ? '缺图' : cell.missing === '证据不足' ? '待复核'
       : cell.missing === '处理失败' ? '失败' : '缺失'
     badge(group, cell.center, label, 'muted')

@@ -52,14 +52,19 @@ test('an archive failure retries the same result without a second analysis', asy
     saveAnalysis: async data => {
       assert.equal(data, report)
       if (++attempts === 1) throw new Error('offline')
+      return 29
     },
   })
   await task.submit()
   assert.equal(task.archiveFailed.value, true)
+  assert.equal(task.historyId.value, null)
   await task.persist()
   assert.equal(analyses, 1)
   assert.equal(attempts, 2)
   assert.equal(task.saved.value, '已存入历史 v1')
+  assert.equal(task.historyId.value, 29)
+  task.reset()
+  assert.equal(task.historyId.value, null)
 })
 
 test('history restores the recorded start and refuses to overwrite the source', async t => {
@@ -69,6 +74,7 @@ test('history restores the recorded start and refuses to overwrite the source', 
   await task.open()
   await task.persist()
   task.reset()
+  assert.equal(task.historyId.value, 13)
   assert.equal(task.start.value, 8)
   assert.equal(task.selected.value.id, 8)
   assert.equal(task.saved.value, '只读历史 v1')

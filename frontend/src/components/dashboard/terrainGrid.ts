@@ -24,6 +24,9 @@ export interface Fact {
   required: boolean
   value: number | string | null
   secondary?: string
+  locked?: boolean
+  disputed?: boolean
+  review?: { actor: number; revision: number; origin: string; reason: string; observed_at?: string | null; scale_m?: number }
   evidence: string
   reason: string
   maximum?: number

@@ -17,6 +17,7 @@ interface TaskOptions {
 export function useTerrainTask(api: Service, options: TaskOptions) {
   const { reportId, failure } = options
   const taskName = ref('地形核查')
+  const historyId = ref<number | null>(reportId ? Number(reportId) : null)
   const session = ref(options.sessionToken())
   const viewport = shallowRef<Viewport | null>(null)
   const region = shallowRef<RegionRequest>()
@@ -55,6 +56,7 @@ export function useTerrainTask(api: Service, options: TaskOptions) {
     running = undefined
     busy.value = false
     result.value = null
+    historyId.value = null
     region.value = selected.value = undefined
     error.value = saved.value = progress.value = elapsed.value = ''
     archiveFailed.value = false
@@ -76,8 +78,9 @@ export function useTerrainTask(api: Service, options: TaskOptions) {
     archiveFailed.value = false
     saved.value = '保存中…'
     try {
-      await api.saveAnalysis(data, taskName.value, lifetime.signal)
+      const id = await api.saveAnalysis(data, taskName.value, lifetime.signal)
       if (result.value !== data || lifetime.signal.aborted) return
+      historyId.value = id
       saved.value = '已存入历史 v' + data.revision
       void refresh()
     } catch (e) {
@@ -133,6 +136,7 @@ export function useTerrainTask(api: Service, options: TaskOptions) {
     try {
       const data = await api.retryCell(previous, cell, action, region.value, session.value, lifetime.signal)
       if (lifetime.signal.aborted || result.value !== previous) return
+      historyId.value = null
       result.value = data
       selected.value = data.cells[(selected.value?.id ?? cell.id) - 1]
       void persist()
@@ -163,7 +167,7 @@ export function useTerrainTask(api: Service, options: TaskOptions) {
 
   onScopeDispose(() => { running?.abort(); lifetime.abort() })
   return {
-    taskName, session, viewport, region, bounds, rows, cols, start, tileSource, busy, visualProfile,
+    historyId, taskName, session, viewport, region, bounds, rows, cols, start, tileSource, busy, visualProfile,
     profile, canSubmit, retrying, saving, progress, percent, elapsed, error, saved, archiveFailed,
     result, selected, status, cells, recent, reset, open, submit, retry, persist,
   }

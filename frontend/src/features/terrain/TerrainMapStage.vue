@@ -1,6 +1,7 @@
 <template>
   <TerrainMap ref="map" :tile-source="tileSource" :region="region" :cells="cells" :result="result"
-    :original="original" :start="start" :selected="selected"
+    :original="original" :start="start" :selected="selected" :before="before"
+    :marked="marked" :must="must"
     v-bind="layers" @bounds="emit('bounds', $event)" @select="emit('select', $event)" />
   <div class="tn-float tn-tools" v-if="result" role="group" aria-label="热图显示">
     <button v-for="view in modes" :key="view.id" :aria-pressed="layers.heat && layers.mode === view.id"
@@ -8,18 +9,18 @@
   </div>
   <div v-else class="tn-float tn-tools"><DeskIcon name="grid" />{{ rows }} 行 × {{ cols }} 列</div>
   <div class="tn-map-actions">
-    <button class="tn-float" v-if="result" :aria-pressed="layers.compare" @click="layers.compare = !layers.compare; layers.heat = true">
+    <button class="tn-float" v-if="result && !before" :aria-pressed="layers.compare" @click="layers.compare = !layers.compare; layers.heat = true">
       <DeskIcon name="split" />底图对照
     </button>
     <LayerPicker>
       <label><input type="checkbox" v-model="layers.grid" />分块网格</label>
       <template v-if="result">
-        <label><input type="checkbox" v-model="layers.heat" />{{ layers.mode === 'quality' ? '不确定性' : '态势热图' }}</label>
+        <label><input type="checkbox" :disabled="!!before" v-model="layers.heat" />{{ layers.mode === 'quality' ? '不确定性' : '态势热图' }}</label>
         <label v-if="layers.heat">不透明度 {{ layers.opacity }}%
           <input aria-label="热图不透明度" v-model.number="layers.opacity" type="range" min="0" max="100" />
         </label>
         <label v-if="layers.mode !== 'quality'">色带<select v-model="layers.palette"><option value="field">蓝绿黄红</option><option value="classic">经典绿黄红</option></select></label>
-        <label><input type="checkbox" v-model="layers.path" :disabled="!result.path_coords?.length" />规划路线</label>
+        <label><input type="checkbox" v-model="layers.path" :disabled="!result.path_coords?.length && !before?.path_coords?.length" />规划路线</label>
         <label v-if="layers.path">路线不透明度 {{ layers.pathOpacity }}%<input type="range" min="0" max="100" v-model.number="layers.pathOpacity" /></label>
       </template>
       <button class="tn-outline" :disabled="contourBusy || !bounds" @click="toggleContour">{{ contourBusy ? '正在取高程…' : layers.contour ? '隐藏等高线' : '叠加地形等高线' }}</button>
@@ -36,6 +37,7 @@
       <div class="tn-ticks"><span v-for="v in [0,20,40,60,80,100]" :key="v">{{ v }}</span></div>
     </div>
     <span><i class="tn-hatch"></i>无分</span>
+    <small v-if="before">数值为采用版 → 预览版<span v-if="layers.path"> · 虚线原路线，实线预览路线</span></small>
   </div>
   <div v-else class="tn-float tn-legend">
     <DeskIcon name="pin" />{{ region ? '固定选区 · 起点格 ' + start : '拖动地图选区，点击格子设置起点' }}
@@ -43,7 +45,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import DeskIcon from '@/components/dashboard/DeskIcon.vue'
 import LayerPicker from '@/components/dashboard/LayerPicker.vue'
 import TerrainMap from '@/components/dashboard/TerrainMap.vue'
@@ -56,6 +58,9 @@ import { useTerrainLayers } from './useTerrainLayers'
 
 const props = defineProps<{
   original: string
+  before?: TerrainResult
+  marked?: number[]
+  must?: number[]
   tileSource: string
   region?: Bounds
   bounds: Viewport | null
@@ -72,7 +77,20 @@ const emit = defineEmits<{
   error: [message: string]
 }>()
 const map = ref<InstanceType<typeof TerrainMap> | null>(null)
-const { layers, contourBusy, toggleContour: toggle } = useTerrainLayers(() => props.result, loadContour)
+const { layers, contourBusy, toggleContour: toggle } = useTerrainLayers(() => props.before ?? props.result, loadContour)
+let display: { heat: boolean; compare: boolean } | undefined
+watch(() => props.before, before => {
+  if (before) {
+    display = { heat: layers.heat, compare: layers.compare }
+    layers.heat = true
+    layers.compare = false
+    if (!before.path_coords?.length && props.result?.path_coords?.length) layers.path = true
+  } else if (display) {
+    Object.assign(layers, display)
+    if (!props.result?.path_coords?.length) layers.path = false
+    display = undefined
+  }
+})
 const modes = [
   { id: 'continuous', label: '连续热图' }, { id: 'raw', label: '原始分块' },
   { id: 'lines', label: '等值线' }, { id: 'quality', label: '不确定性' },

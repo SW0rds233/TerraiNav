@@ -2,7 +2,7 @@
 
 [返回结构总览](README.md) · [前端对应模块](frontend.md) · 基线 [342cc66](https://github.com/SW0rds233/TerraiNav/commit/342cc660ae056acbcd508626cf873c3cf088f8a6)
 
-2026-12-30 更新。第 1 节说明当前实现，第 2、3 节保留原 C 轮的复现证据和风险清单。旧行号固定指向 C 轮提交。当前进展和未验证范围见[杭州定向报告](../pre-c1/README.md)。
+2026-12-30 更新。第 1 节说明当前实现，第 2、3 节保留原 C 轮的复现证据和风险清单。旧行号固定指向 C 轮提交。当前进展和未验证范围见[前置整理](../pre-c1/README.md)与[C.1 杭州报告](../round-c1/README.md)。
 
 ## 1. 从哪个入口读起
 
@@ -10,13 +10,16 @@
 
 | 文件 | 当前负责的行为 | 迁移时要保留的接口或规则 |
 |---|---|---|
-| [api.py](../../backend/api.py) · 1,459 行 | Flask 初始化、数据库启动、模型会话、任务线程、地图采集、分析、补查、历史、上传和导出 | 首先保留入口，逐组注册蓝图。将图像读取、任务调度、计分与序列化移出路由 |
+| [api.py](../../backend/api.py) · 1,464 行 | Flask 初始化、数据库启动、模型会话、任务线程、地图采集、分析、补查、历史、上传和导出 | 首先保留入口，逐组注册蓝图。将图像读取、任务调度、计分与序列化移出路由 |
 | [inspection.py](../../backend/inspection.py) | 投影与格号、瓦片范围、缺图掩膜、像素裁切、设施巡查快照 | 地图两种模式共用 `capture_region`。保留行优先、像素窗与固定边界，区分影像缺失和其他缺项 |
 | [terrain_evidence.py](../../backend/terrain_evidence.py) | 视觉提示词、字段校验、DEM 邻域、坡度、按字段补查与元数据 | [scoring.py](../../backend/terrainav/terrain/scoring.py) 从字段生成状态、允许动作和分项贡献。按稳定的 key 合并，保留原有有效值和拒判 |
 | [agent.py](../../backend/agent.py) | 模型客户端、单格请求、选配地表分类和旧上传分析 | 使用公开的 `observe_cell` 传入裁图与提示词。保留离线替身，评分不读取模型密钥 |
 | [path.py](../../backend/path.py) | ACO、插值、Matplotlib 出图以及旧选点入口 | [candidates.py](../../backend/terrainav/planning/candidates.py) 单独计算候选和入选原因。旧上传继续使用不带绝对门槛的坐标接口 |
 | [maps.py](../../backend/terrainav/adapters/maps.py) 与 [contours.py](../../backend/terrainav/rendering/contours.py) | 分别处理瓦片、地名和高程网络请求，以及底图、单张瓦片与透明叠加图 | 渲染接收高程获取函数。TLS 默认校验，失败瓦片不缓存。三种绘图均在投影像素空间内采样 |
-| [storage](../../backend/terrainav/storage) | 报告读写、文件摘要与归属、独立副本及其修订 | 业务操作在调用方的事务中执行。旧版报告仍按账户和历史 ID 读取，原档保持只读。修订存储没有对外 HTTP 写接口 |
+| [storage](../../backend/terrainav/storage) | 报告读写、文件摘要与归属、独立副本及其修订 | 业务操作在调用方的事务中执行。旧版报告仍按账户和历史 ID 读取，原档保持只读。写入由复核蓝图调用，保留旧的逐格数组读取方式 |
+| [复核路由](../../backend/terrainav/review/routes.py)、[服务](../../backend/terrainav/review/service.py)、[存储](../../backend/terrainav/review/repository.py) | 副本、草稿、提交重放、版本回看与撤销 | 基准版本、预览编号、请求编号分别校验。草稿用独立版本号控制并发 |
+| [判据](../../backend/terrainav/review/edits.py)与[影响计算](../../backend/terrainav/review/projection.py) | 校验来源、时相确认、字段取值、锁定项及岸线一致性，按原模板重算 | 分数不变时复用规划。变更时重新筛选全区候选，路线按需重算并随修订保存 |
+| [定向重判](../../backend/terrainav/review/rejudge.py) | 核对范围、裁图与摘要，逐格请求、复用结果并隔离失败 | 同一账户的模型会话，实际发送不能超出清单。完成重判不会写入采用版本 |
 | [inspection_history.py](../../backend/inspection_history.py) | 登录会话签发和校验、设施库、v1/v2 任务快照、到期预约与版本化回填 | 抽出账户模块，保留设施归属、重复创建保护、同一任务同一点的版本冲突处理 |
 | [database.py](../../backend/database.py) 与 [models.py](../../backend/models.py) | 连接选择、建表、用户与历史、压缩报告、设施及巡查记录 | 把连接选择移到显式初始化。新增复核表时提供迁移与回退方案，既有报告保持可读 |
 | [assess.py](../../backend/assess.py)、[main.py](../../backend/main.py)、[heatmap.py](../../backend/heatmap.py) | 旧 FAHP、命令行分析、绘图示例 | 核实外部调用后再收纳进兼容目录，避免将新旧模板分数混在一起 |
@@ -100,5 +103,5 @@
 
 1. **规则优先，已完成。** 固定以上三个小样例。先抽出无 I/O 的候选选择、评分和字段合并，在原有 URL 下替换调用。行为修复与目录迁移分开提交。
 2. **分离外部依赖，已完成本轮范围。** 复用现有 `capture_region` 接收瓦片函数的方式。正式模型、瓦片、DEM 与测试替身在同一位置替换。统一缺失、超时和来源记录，保留各模板的尺度要求。
-3. **把复核作为独立操作。** 草稿只记意图，预览读取原版和人工判据，采纳才在一个事务内生成新版本并检查基准。禁止复用失败重试接口直接覆盖有效判断。
+3. **把复核作为独立操作，C.1 已确认。** 草稿只记意图，预览读取原版和人工判据，采纳才在一个事务内生成新版本并检查基准。禁止复用失败重试接口直接覆盖有效判断。
 4. **最后移动路由。** 先拆账户与历史，再拆地图任务、巡查及旧上传。保留 `api:app` 和旧记录读取入口。进入多进程部署前验证数据库与文件存储可共享，不能只提高 worker 数量。
