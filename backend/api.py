@@ -11,8 +11,7 @@ TerraiNav Web API - 地形威胁评估与路径规划服务
 
 from flask import Flask, request, jsonify, send_from_directory, url_for
 import os
-import shutil
-import gzip
+import re
 import logging
 from copy import deepcopy
 from threading import Lock
@@ -50,13 +49,15 @@ from inspection_history import account, history as inspection_history, issue_ses
 
 # 导入数据库模块
 from database import get_db, init_db, UserManager, HistoryManager
-from models import History, TerrainReport
+from models import EvidenceBranch
+from terrainav.storage.assets import ReportFiles, references
+from terrainav.storage.reports import archive_report, read_report
 
 # ========================== 配置 ==========================
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
-app = Flask(__name__, static_folder="static", static_url_path="/static")
+app = Flask(__name__, static_folder=None)
 app.register_blueprint(inspection_history)
 
 app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", secrets.token_hex(32))
@@ -449,7 +450,7 @@ def render_analysis(task_id, payload, cells, threat_matrix, keypoints, df_lookup
 
     output_size = (img_width, img_height)
     fig_heatmap = planner_local.get_pure_heatmap(threat_matrix, output_size)
-    heatmap_url = save_output_image(fig_heatmap, "heatmap")
+    heatmap_url = save_output_image(fig_heatmap, "heatmap" if cells else "legacy_heatmap")
     logging.info(f"热力图生成完成: {heatmap_url}")
     progress("热力图生成完成", 90)
 
@@ -459,7 +460,7 @@ def render_analysis(task_id, payload, cells, threat_matrix, keypoints, df_lookup
         logging.info(f"路径规划完成: {len(path_coords)} 个点, 长度: {best_path_length:.2f}")
         progress("路径规划完成，正在生成路径图", 94)
         fig_path = planner_local.get_pure_pathmap(threat_matrix, path_coords, output_size)
-        pathmap_url = save_output_image(fig_path, "pathmap")
+        pathmap_url = save_output_image(fig_path, "pathmap" if cells else "legacy_pathmap")
         logging.info(f"路径图生成完成: {pathmap_url}")
         progress("路径图生成完成", 96)
 
@@ -634,13 +635,13 @@ def get_heatmap():
 
         output_size = (img_width, img_height)
         fig = planner.get_pure_heatmap(threat_matrix, output_size)
-        heatmap_url = save_output_image(fig, "heatmap")
+        heatmap_url = save_output_image(fig, "legacy_heatmap")
         logging.info(f"纯热力图生成完成: {heatmap_url}")
 
         pathmap_url = ""
         if path_coords:
             fig_path = planner.get_pure_pathmap(threat_matrix, path_coords, output_size)
-            pathmap_url = save_output_image(fig_path, "pathmap")
+            pathmap_url = save_output_image(fig_path, "legacy_pathmap")
             logging.info(f"路径图生成完成: {pathmap_url}")
 
         return jsonify(
@@ -697,7 +698,7 @@ def get_pathmap():
         fig = planner.get_heatmap_figure(threat_matrix, path_coords)
 
         # 5. 保存并返回URL
-        pathmap_url = save_output_image(fig, "pathmap")
+        pathmap_url = save_output_image(fig, "legacy_pathmap")
 
         logging.info(f"路径规划图生成完成: {pathmap_url}")
 
@@ -765,6 +766,7 @@ def get_threat_data():
             "cols": cols,
             "start_point": start_point,
         }
+        payload["owner"] = logged_in_user()
         task_id, _ = create_task_record("get_threat_data", payload)
         worker = threading.Thread(target=process_threat_task, args=(task_id,), daemon=True)
         worker.start()
@@ -781,7 +783,7 @@ def get_threat_data():
 @app.route("/api/task_status/<task_id>", methods=["GET"])
 def task_status(task_id):
     task = get_task_record(task_id)
-    if not task or (task["payload"].get("profile") and not owns_map_task(task)):
+    if not task or not owns_map_task(task):
         return jsonify({"success": False, "error": "任务不存在或会话已过期"}), 404
 
     response = {
@@ -802,10 +804,35 @@ def health_check():
     """Railway 健康检查端点"""
     return jsonify({"status": "ok", "service": "TerraiNav API"})
 
-@app.route("/uploads/<path:filename>")
+def _terrain_image(path):
+    """Resolve a server-owned file through its live job or its archived manifest."""
+    files = ReportFiles(UPLOAD_FOLDER, OUTPUT_FOLDER)
+    with TASK_LOCK:
+        tasks = [task for task in TASKS.values() if task["payload"].get("profile")
+                 and references(task["result"], path)]
+    try:
+        if any(owns_map_task(task) for task in tasks):
+            content = files.local_file(path).read_bytes()
+        else:
+            with get_db() as db:
+                content = files.archived(db, account(db), path)
+    except OSError:
+        return jsonify(success=False, error="没有可读取的判读文件"), 404
+    return app.response_class(content, mimetype="image/png", headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/uploads/<filename>")
 def serve_upload(filename):
-    """提供上传文件的访问"""
-    return send_from_directory(UPLOAD_FOLDER, filename)
+    if re.fullmatch(r"[a-f0-9]{32}\.(jpg|jpeg|png|bmp)", filename):
+        return send_from_directory(UPLOAD_FOLDER, filename)
+    return _terrain_image("/uploads/" + filename)
+
+
+@app.get("/static/output/<filename>")
+def serve_output(filename):
+    if re.fullmatch(r"(?:overlay|legacy_heatmap|legacy_pathmap)_[0-9a-f_]+\.png", filename):
+        return send_from_directory(OUTPUT_FOLDER, filename)
+    return _terrain_image("/static/output/" + filename)
 
 @app.route("/")
 def index():
@@ -977,7 +1004,7 @@ def register():
 def archive_terrain(task_id):
     owner = logged_in_user()
     task = get_task_record(task_id)
-    if not owner or not task or task["payload"].get("owner") != owner:
+    if not owner or not task or not task["payload"].get("profile") or task["payload"].get("owner") != owner:
         return jsonify(success=False, error="请登录创建此任务的账户"), 403
     body = request.get_json(silent=True)
     if (not isinstance(body, dict) or not isinstance(body.get("name"), str)
@@ -986,44 +1013,31 @@ def archive_terrain(task_id):
 
     # Only archive the server-produced snapshot. A browser cannot substitute
     # its own scores, account, image paths, or evidence.
-    with task["payload"]["revision_lock"], get_db() as db, db.begin():
-        previous = db.query(TerrainReport).filter_by(snapshot_id=task_id, revision=body["revision"]).first()
-        if previous:
-            return jsonify(success=True, history_id=previous.history_id)
-        result = task["result"]
-        if not result or result["revision"] != body["revision"]:
-            return jsonify(success=False, error="待保存的分析版本已改变"), 409
-        meta = result["evidence"]
-        label = f'{meta["label"]} · 版本 {result["revision"]} · 有效 {meta["counts"]["success"]}/{len(result["cells"])} 格'
-        record = History(user_id=owner, task_name=body["name"].strip(),
-                         description=label + " · " + (result["path_description"] or "暂无路线"),
-                         input_image_url=result["upload_url"], heatmap_url=result["heatmap_url"],
-                         route_url=result["pathmap_url"], task_time=datetime.now(timezone.utc))
-        db.add(record)
-        db.flush()
-        record.report_url = f"/api/history/{record.id}/terrain"
-        doc = json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
-        db.add(TerrainReport(history_id=record.id, snapshot_id=task_id,
-                             revision=result["revision"], payload=gzip.compress(doc)))
-        return jsonify(success=True, history_id=record.id)
+    try:
+        with task["payload"]["revision_lock"], get_db() as db, db.begin():
+            history_id = archive_report(db, owner, task_id, body["revision"], body["name"].strip(),
+                                        task["result"], ReportFiles(UPLOAD_FOLDER, OUTPUT_FOLDER))
+        return jsonify(success=True, history_id=history_id)
+    except ValueError:
+        return jsonify(success=False, error="待保存的分析版本已改变"), 409
+    except OSError:
+        return jsonify(success=False, error="报告文件不可用，未写入历史"), 503
 
 
 @app.get("/api/history/<int:history_id>/terrain")
 def read_terrain_report(history_id):
-    with get_db() as db:
-        report = (db.query(TerrainReport).join(History)
-                  .filter(History.user_id == account(db), History.id == history_id).first())
-        if not report:
-            return jsonify(success=False, error="没有可读取的判读记录"), 404
-        result = json.loads(gzip.decompress(report.payload))
-        name = db.get(History, history_id).task_name
-    return jsonify(success=True, result=result, name=name)
+    try:
+        with get_db() as db:
+            result, name = read_report(db, account(db), history_id)
+        return jsonify(success=True, result=result, name=name)
+    except LookupError:
+        return jsonify(success=False, error="没有可读取的判读记录"), 404
 
 
 @app.before_request
 def authorize_history():
     if request.method == "OPTIONS" or request.endpoint not in (
-            "get_histories", "get_recent_histories", "get_history_detail", "delete_history", "create_history"):
+            "get_histories", "get_recent_histories", "get_history_detail", "delete_history", "create_history", "get_user_stats"):
         return None
     owner = logged_in_user()
     if not owner:
@@ -1165,6 +1179,9 @@ def create_history():
 def delete_history(history_id):
     """删除历史记录"""
     try:
+        with get_db() as db:
+            if db.query(EvidenceBranch.id).filter_by(history_id=history_id).first():
+                return jsonify(success=False, error="已有证据副本引用此报告，不能删除原始记录"), 409
         success = HistoryManager.delete_history(history_id)
 
         if success:
@@ -1626,7 +1643,7 @@ def map_overlay():
         with open(fpath, "wb") as f:
             f.write(buf.getvalue())
 
-        url = url_for("static", filename=f"output/{fname}", _external=False)
+        url = url_for("serve_output", filename=fname, _external=False)
         return jsonify({
             "success": True,
             "image_url": url,

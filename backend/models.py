@@ -1,6 +1,6 @@
 """
 数据库模型定义
-包含 users 和 history 两个表
+账户、任务、证据、报告及巡查记录
 
 优化记录：
 - MEDIUMTEXT → Text 类型，移除 MySQL 方言依赖，兼容 SQLite/PostgreSQL/MySQL
@@ -107,6 +107,42 @@ class TerrainReport(Base):
     snapshot_id = Column(String(32), nullable=False)
     revision = Column(Integer, nullable=False)
     payload = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=False)
+
+    files = relationship("TerrainReportFile", cascade="all, delete-orphan")
+
+
+class TerrainReportFile(Base):
+    """Only server-generated reports may establish a private file reference."""
+    __tablename__ = "terrain_report_files"
+    history_id = Column(Integer, ForeignKey("terrain_reports.history_id", ondelete="CASCADE"), primary_key=True)
+    role = Column(String(16), primary_key=True)
+    path = Column(String(200), nullable=False, index=True)
+    sha256 = Column(String(64), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+
+
+class EvidenceBranch(Base):
+    """A private copy, rooted in a single immutable machine report."""
+    __tablename__ = "evidence_branches"
+    __table_args__ = (UniqueConstraint("user_id", "request_id"),)
+    id = Column(String(32), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    history_id = Column(Integer, ForeignKey("terrain_reports.history_id", ondelete="RESTRICT"),
+                        index=True, nullable=False)
+    request_id = Column(String(64), nullable=False)
+    head_revision = Column(Integer, nullable=False)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+
+
+class EvidenceRevision(Base):
+    __tablename__ = "evidence_revisions"
+    __table_args__ = (UniqueConstraint("branch_id", "request_id"),)
+    branch_id = Column(String(32), ForeignKey("evidence_branches.id"), primary_key=True)
+    revision = Column(Integer, primary_key=True)
+    parent_revision = Column(Integer)
+    request_id = Column(String(64), nullable=False)
+    payload = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=False)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
 
 
 class History(Base):

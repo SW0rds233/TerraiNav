@@ -1,6 +1,6 @@
 <template>
   <TerrainMap ref="map" :tile-source="tileSource" :region="region" :cells="cells" :result="result"
-    :original="result ? service + result.upload_url : ''" :start="start" :selected="selected"
+    :original="original" :start="start" :selected="selected"
     v-bind="layers" @bounds="emit('bounds', $event)" @select="emit('select', $event)" />
   <div class="tn-float tn-tools" v-if="result" role="group" aria-label="热图显示">
     <button v-for="view in modes" :key="view.id" :aria-pressed="layers.heat && layers.mode === view.id"
@@ -51,10 +51,11 @@ import type { Bounds } from '@/components/dashboard/facilities'
 import { qualityTypes, type TerrainCell, type TerrainResult, type Viewport } from '@/components/dashboard/terrainGrid'
 import { bands } from '@/components/dashboard/terrainSurface'
 import { loadContour } from '@/components/dashboard/terrainService'
-import { failure, service } from '@/shared/http/client'
+import { failure } from '@/shared/http/client'
 import { useTerrainLayers } from './useTerrainLayers'
 
 const props = defineProps<{
+  original: string
   tileSource: string
   region?: Bounds
   bounds: Viewport | null

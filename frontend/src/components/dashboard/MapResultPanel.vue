@@ -95,6 +95,7 @@
   </div>
   <footer class="tn-section tn-stack">
     <p class="tn-muted" role="status">候选 {{ keys.size }} 处 · {{ retrying ? '正在补查格 ' + code(retrying) : saved }}</p>
+    <button v-if="archiveFailed" class="tn-outline" :disabled="saving || retrying !== null" @click="emit('archive')">重新保存本版</button>
     <button class="tn-primary" @click="emit('route')"><DeskIcon name="route" />查看路线与导出</button>
   </footer>
 </template>
@@ -103,13 +104,12 @@
 import { computed, ref, watch } from 'vue'
 import DeskIcon from './DeskIcon.vue'
 import { reviewQueue, retryActions, qualityTypes, type Retry, type AnalyzedCell, type Fact, type TerrainResult } from './terrainGrid'
-import { service } from '@/shared/http/client'
 const props = defineProps<{
-  result: TerrainResult; selected: AnalyzedCell; start: number; saved: string
-  archived: boolean; retrying: number | null; saving: boolean
+  original: string; result: TerrainResult; selected: AnalyzedCell; start: number; saved: string
+  archived: boolean; archiveFailed: boolean; retrying: number | null; saving: boolean
 }>()
 const emit = defineEmits<{
-  select: [cell: AnalyzedCell]; focus: [cell: AnalyzedCell]; retry: [cell: AnalyzedCell, action: Retry]; home: []; route: []
+  select: [cell: AnalyzedCell]; focus: [cell: AnalyzedCell]; retry: [cell: AnalyzedCell, action: Retry]; home: []; route: []; archive: []
 }>()
 const code = (id: number) => String(id).padStart(2, '0')
 const score = (cell: AnalyzedCell) => cell.score?.toFixed(1).replace(/\.0$/, '') ?? '—'
@@ -140,7 +140,7 @@ function value(f: Fact) {
 const cropStyle = computed(() => {
   const { rows, cols, image_size: [w, h] } = props.result
   const { row, col } = props.selected
-  return { backgroundImage: 'url("' + service + props.result.upload_url + '")',
+  return { backgroundImage: props.original ? 'url("' + props.original + '")' : 'none',
     backgroundSize: cols * 100 + '% ' + rows * 100 + '%',
     backgroundPosition: col * 100 / Math.max(1, cols - 1) + '% ' + row * 100 / Math.max(1, rows - 1) + '%',
     aspectRatio: String(w * rows / (h * cols)) }

@@ -132,29 +132,11 @@
           :cell-id="picker.cell" :position="picker.position" :readonly="locked" :busy="busy"
           :error="pickerError" @create="registerFacility" @add="addFacility" @view="openDetails"
           @close="picker = null" @show-all="showLibrary" />
-        <header v-if="activePoint && activeInfo">
-          <h3 ref="detailHeading" tabindex="-1">{{ version === 2 ? '设施 F-' + activePoint : '检查点' }} · {{ gridOf(activePoint) }} 号格</h3>
-          <button type="button" class="close-detail" aria-label="关闭检查点详情"
-            @click="closeDetails">收起</button>
-        </header>
-        <template v-if="activeInfo && locked">
-          <strong>{{ activeInfo.name || '未命名检查点' }}</strong>
-          <h4>检查事项</h4><p class="notes">{{ activeInfo.items || '尚未填写' }}</p>
-        </template>
-        <KeepAlive v-if="locked">
-          <PointResultForm v-if="activePoint && activeInfo" :key="activePoint" :point="activePoint" :saved="results[activePoint]"
-            :saving="savingResult" :error="resultError" @submit="saveResult" />
-        </KeepAlive>
-        <template v-if="activePoint && activeInfo && !locked">
-          <label>{{ version === 2 ? '本次任务显示名' : '检查点名称' }}<input v-model="activeInfo.name" maxlength="60" placeholder="例如：东门照明" /></label>
-          <label>{{ version === 2 ? '本次检查事项' : '检查事项' }}<textarea v-model="activeInfo.items" rows="3" maxlength="2000"
-            placeholder="可逐行填写检查内容"></textarea></label>
-          <button v-if="version === 2" type="button" @click="toggleDue(activePoint)">
-            {{ due.includes(activePoint) ? '取消此设施到期标记' : '标记此设施到期' }}
-          </button>
-          <button type="button" class="remove" @click="removePoint(activePoint)">从本次任务移除</button>
-          <small>保存任务后可回填巡查结果。</small>
-        </template>
+        <PointDetails ref="details" :active-point="activePoint" :active-info="activeInfo" :locked="locked"
+          :cell="activePoint ? gridOf(activePoint) : undefined" :version="version"
+          :due="activePoint !== null && due.includes(activePoint)" :result="activePoint ? results[activePoint] : undefined"
+          :saving-result="savingResult" :result-error="resultError" @close="closeDetails" @save="saveResult"
+          @toggle-due="toggleDue" @remove="removePoint" />
     </div>
     <footer v-if="data" class="tn-section tn-stack">
       <p v-if="feedback" role="status" class="tn-muted">{{ feedback }}</p>
@@ -171,32 +153,39 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, nextTick, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { runs, requestError } from './inspectionHistory'
-import PointResultForm from './PointResultForm.vue'
-import { useInspectionDay, type PointResult } from './inspectionResults'
-import axios from 'axios'
 import WorkbenchShell from './WorkbenchShell.vue'
 import DeskIcon from './DeskIcon.vue'
 import LayerPicker from './LayerPicker.vue'
-import { previewRegrid } from '@/features/inspection/regrid'
-import { fetchInspectionSnapshot, loadInspectionRun, type PointInfo, type SavedRun } from '@/features/inspection/inspectionRequests'
 import InspectionMap from './InspectionMap.vue'
 import FacilityPicker from './FacilityPicker.vue'
-import { containingCell, facilityStop, locateFacilities, type Facility, type Bounds, type Snapshot, type LocatedFacility } from './facilities'
-import type { Cell, Position } from './inspectionPlan'
 import InspectionStrategyPanel from '@/features/inspection/InspectionStrategyPanel.vue'
-import { useInspectionPlans } from '@/features/inspection/useInspectionPlans'
+import PointDetails from '@/features/inspection/PointDetails.vue'
+import { useInspectionRun } from '@/features/inspection/useInspectionRun'
+import { useFacilitySelection } from '@/features/inspection/useFacilitySelection'
 
 const route = useRoute(), router = useRouter()
 const runId = String(route.query.run || route.query.copy || '')
 const locked = Boolean(route.query.run)
-const taskName = ref('双任务巡查')
 const shell = ref<InstanceType<typeof WorkbenchShell> | null>(null)
-const expanded = ref(false), configuring = ref(!runId)
+const expanded = ref(false)
 const grid = ref(true), imagery = ref(true)
-const pendingBounds = ref<Bounds | null>(null)
+const selector = ref<InstanceType<typeof InspectionMap> | null>(null)
+const details = ref<InstanceType<typeof PointDetails> | null>(null)
+const pointList = ref<HTMLUListElement | null>(null)
+const run = useInspectionRun(runId, locked)
+const {
+  taskName, pendingBounds, bounds, rows, cols, classify, busy, error, feedback, data, version, visibleFacilities,
+  gridOf, stopOf, start, ids, due, results, savingResult, resultError, reviewPoints, saveResult, pointInfo,
+  pointLabel, available, strategy, validParams, comparisons, current, reviewLabel, visits, deferred, routes,
+  selectOrder, selectedCells, dueCells, displayIds, capturedClassification, classificationFailures,
+} = run
+const {
+  configuring, picker, pickerFacilities, pickerError, mapTools, tool, toolHint, activePoint, activeInfo,
+  showLibrary, chooseTool, openDetails, removePoint, addFacility, registerFacility, toggleDue, selectMarker, select,
+} = useFacilitySelection(run, () => shell.value?.showPanel(), () => nextTick(() => details.value?.focus()))
+
 function configure() {
   configuring.value = true
   picker.value = null
@@ -206,82 +195,6 @@ function configure() {
 function inspect(id: number) {
   openDetails(id)
   selector.value?.focus(stopOf(id).center)
-}
-let saveId = crypto.randomUUID()
-const selector = ref<InstanceType<typeof InspectionMap> | null>(null)
-const bounds = ref<(Bounds & { zoom: number }) | null>(null)
-const rows = ref(3), cols = ref(5)
-const classify = ref(false), busy = ref(false), error = ref(''), feedback = ref('')
-const data = shallowRef<Snapshot | null>(null)
-const version = ref<1 | 2>(2)
-const facilities = shallowRef<Facility[]>([])
-const located = computed(() => locateFacilities(facilities.value, data.value))
-const visibleFacilities = computed(() => [...located.value.values()].filter(entry => !entry.cell.missing))
-const picker = ref<{ cell: number | null; position: Position | null } | null>(null)
-const pickerError = ref('')
-const pickerFacilities = computed(() => visibleFacilities.value
-  .filter(entry => !picker.value?.cell || entry.cell.id === picker.value.cell).map(entry => entry.facility))
-function gridOf(id: number) { return version.value === 1 ? id : located.value.get(id)?.cell.id }
-function stopOf(id: number) {
-  return version.value === 1 ? data.value!.cells[id - 1]! : facilityStop(located.value.get(id)!.facility)
-}
-function showLibrary() {
-  configuring.value = false
-  shell.value?.showPanel()
-  pickerError.value = ''
-  activePoint.value = null
-  picker.value = { cell: null, position: null }
-}
-const mapTools = [
-  { value: 'start', label: '设置起点', hint: '点击可用格设置共同起点。' },
-  { value: 'point', label: '添加检查点', hint: '点击空格添加检查点，点击已有点查看详情。' },
-  { value: 'due', label: '标记到期', hint: '点格子标记到期，再点取消；新格子会加入检查点。' },
-] as const
-type MapTool = typeof mapTools[number]['value']
-const tool = ref<MapTool>('start')
-const toolHint = computed(() => {
-  if (version.value === 2 && tool.value === 'point') return '点设施查看详情，点地图位置登记或选择同格设施。'
-  if (version.value === 2 && tool.value === 'due') return '点设施标记到期；同格多处可在详情中分别标记。'
-  return mapTools.find(mode => mode.value === tool.value)?.hint
-})
-function chooseTool(mode: MapTool) {
-  configuring.value = false
-  tool.value = mode
-  activePoint.value = null
-  picker.value = null
-  feedback.value = ''
-}
-const start = shallowRef<Cell | null>(null)
-const ids = ref<number[]>([]), due = ref<number[]>([])
-const results = ref<Record<number, PointResult>>({})
-const savingResult = ref(false), resultError = ref('')
-const today = useInspectionDay()
-const reviewPoints = computed(() => ids.value.filter(id => {
-  const r = results.value[id]
-  return r ? Boolean(r.reviewDate && r.reviewDate <= today.value) : due.value.includes(id)
-}))
-async function saveResult(value: PointResult) {
-  if (!locked || savingResult.value) return
-  savingResult.value = true
-  resultError.value = ''
-  try {
-    const { data: result } = await runs.put<PointResult>(runId + '/results/' + value.point, value)
-    results.value[result.point] = result
-  } catch (err) { resultError.value = requestError(err) }
-  finally { savingResult.value = false }
-}
-const pointInfo = ref<Record<number, PointInfo>>({})
-const activePoint = ref<number | null>(null)
-const activeInfo = computed(() => activePoint.value === null ? undefined : pointInfo.value[activePoint.value])
-const detailHeading = ref<HTMLElement | null>(null)
-const pointList = ref<HTMLUListElement | null>(null)
-function openDetails(id: number) {
-  configuring.value = false
-  shell.value?.showPanel()
-  picker.value = null
-  activePoint.value = id
-  resultError.value = ''
-  nextTick(() => detailHeading.value?.focus({ preventScroll: true }))
 }
 function closeDetails() {
   const id = activePoint.value
@@ -294,201 +207,27 @@ function handleEscape(event: KeyboardEvent) {
     closeDetails()
   }
 }
-function pointLabel(id: number) {
-  const name = pointInfo.value[id]?.name.trim() || (version.value === 2 ? located.value.get(id)?.facility.name : '')
-  const cell = gridOf(id)
-  return name ? name + '（' + cell + '号格）' : cell + '号格'
-}
-function removePoint(id: number) {
-  ids.value = ids.value.filter(point => point !== id)
-  due.value = due.value.filter(point => point !== id)
-  delete pointInfo.value[id]
-  activePoint.value = null
-}
-const available = computed(() => data.value?.cells.filter(c => !c.missing) ?? [])
-const { options: strategy, validParams, comparisons, current, reviewLabel, visits, deferred, routes, selectOrder } =
-  useInspectionPlans(() => ({
-    start: start.value,
-    ordered: ids.value.map(stopOf),
-    due: reviewPoints.value.map(stopOf),
-  }))
-const selectedCells = computed(() => new Set(ids.value.map(gridOf).filter((n): n is number => n !== undefined)))
-const dueCells = computed(() => new Set(reviewPoints.value.map(gridOf).filter((n): n is number => n !== undefined)))
-const displayIds = computed(() => [...new Set([...visits.value, ...deferred.value, ...ids.value])])
-let controller: AbortController | undefined
+
 onMounted(async () => {
-  if (!runId) return
-  busy.value = true
-  controller = new AbortController()
-  try {
-    const { record: r, results: savedResults, facilities: registry } =
-      await loadInspectionRun(runId, locked, controller.signal)
-    version.value = r.version
-    facilities.value = registry
-    rows.value = r.snapshot.rows
-    cols.value = r.snapshot.cols
-    data.value = r.snapshot
-    start.value = r.snapshot.cells[r.start - 1]!
-    ids.value = r.points
-    pointInfo.value = Object.fromEntries(r.points.map(id => {
-      const f = located.value.get(id)?.facility
-      return [id, r.pointInfo?.[id] ?? { name: f?.name ?? '', items: f?.items ?? '' }]
-    }))
-    due.value = r.due
-    results.value = Object.fromEntries(savedResults.map(item => [item.point, item]))
-    if (!locked) {
-      due.value = [...reviewPoints.value]
-      results.value = {}
-    }
-    strategy.speed = r.speed
-    strategy.budget = r.budget
-    strategy.order = r.reviewOrder ?? 'entered'
-    classify.value = r.classified
-    capturedClassification.value = r.classified
-    taskName.value = locked ? r.name : r.name.slice(0, 195) + '（副本）'
-    feedback.value = locked ? '已恢复保存时的地图和任务参数。' : '副本可调整，保存后将新增一条记录。'
-    tool.value = 'point'
-    const focusPoint = Number(route.query.point)
-    if (locked && ids.value.includes(focusPoint)) activePoint.value = focusPoint
-    const b = r.snapshot.bounds
-    selector.value?.fit(b)
-  } catch (err) { error.value = requestError(err) }
-  finally { busy.value = false }
+  await run.restore()
+  if (!data.value) return
+  tool.value = 'point'
+  const focusPoint = Number(route.query.point)
+  if (locked && ids.value.includes(focusPoint)) activePoint.value = focusPoint
+  selector.value?.fit(data.value.bounds)
 })
 
 async function save() {
-  if (!data.value || !start.value || busy.value || locked || !validParams.value || !ids.value.length) return
-  busy.value = true
-  error.value = ''
-  const record: SavedRun = { version: version.value, name: taskName.value, snapshot: data.value,
-    facilities: version.value === 2 ? ids.value.map(id => located.value.get(id)!.facility) : undefined,
-    start: start.value.id, points: ids.value, due: due.value, speed: strategy.speed,
-    budget: strategy.budget, reviewOrder: strategy.order,
-    classified: capturedClassification.value, pointInfo: pointInfo.value }
-  try {
-    await runs.post('', { id: saveId, name: taskName.value, record })
-    await router.replace({ name: 'map-analysis', query: { run: saveId } })
-  } catch (err) {
-    if (axios.isAxiosError(err) && err.response?.status === 409) saveId = crypto.randomUUID()
-    error.value = requestError(err)
-  } finally { busy.value = false }
+  const savedId = await run.save()
+  if (savedId) await router.replace({ name: 'map-analysis', query: { run: savedId } })
 }
-const capturedClassification = ref(false)
-const classificationFailures = computed(() => available.value.filter(c => c.classification_status === 'failed').length)
+
 async function capture(sameRegion: boolean) {
-  if (!bounds.value || busy.value || locked) return
-  if (![rows.value, cols.value].every(n => Number.isInteger(n) && n >= 1 && n <= 24)) {
-    error.value = '行列数须为 1 至 24 的整数。'
-    return
-  }
-  const request = { ...bounds.value, rows: rows.value, cols: cols.value, classify: classify.value }
-  if (sameRegion && data.value) Object.assign(request, data.value.bounds, { zoom: data.value.zoom ?? request.zoom })
-  pendingBounds.value = request
-  busy.value = true
-  error.value = ''
-  controller = new AbortController()
-  try {
-    const { next, registry } = await fetchInspectionSnapshot(request, controller.signal)
-    const changes = previewRegrid({
-      version: version.value, points: ids.value, due: due.value, start: start.value,
-    }, registry, next)
-    if (changes.removed.length || changes.lostStart) {
-      const labels = changes.removed.map(id => (version.value === 2 ? 'F-' : '格 ') + id + ' ' + pointLabel(id))
-      if (changes.lostStart) labels.push('当前起点')
-      if (!window.confirm('继续后将从本次草稿移出以下位置，设施库保持不变。\n' + labels.join('\n'))) return
-    }
-    start.value = changes.start
-    pointInfo.value = Object.fromEntries(changes.points.map(id => [id, pointInfo.value[id]!]))
-    due.value = changes.due
-    ids.value = changes.points
-    activePoint.value = null
-    picker.value = null
-    version.value = 2
-    facilities.value = registry
-    tool.value = start.value ? 'point' : 'start'
-    feedback.value = ''
-    data.value = next
-    configuring.value = false
-    selector.value?.fit(next.bounds)
-    shell.value?.hidePanel()
-    capturedClassification.value = request.classify
-  } catch (err) {
-    error.value = requestError(err)
-  } finally { busy.value = false; pendingBounds.value = null }
+  const next = await run.capture(sameRegion, labels =>
+    window.confirm('继续后将从本次草稿移出以下位置，设施库保持不变。\n' + labels.join('\n')))
+  if (!next) return
+  chooseTool(start.value ? 'point' : 'start')
+  selector.value?.fit(next)
+  shell.value?.hidePanel()
 }
-
-function addFacility(id: number) {
-  const entry = located.value.get(id)
-  if (locked || !entry || entry.cell.missing) return
-  if (!ids.value.includes(id)) {
-    ids.value.push(id)
-    pointInfo.value[id] = { name: entry.facility.name, items: entry.facility.items }
-  }
-  openDetails(id)
-}
-
-let lastRegistration = { signature: '', key: '' }
-async function registerFacility(name: string, items: string) {
-  const position = picker.value?.position
-  if (!position || busy.value || locked) return
-  const payload = { name, items, lat: position[0], lng: position[1] }
-  const signature = JSON.stringify(payload)
-  if (lastRegistration.signature !== signature) lastRegistration = { signature, key: crypto.randomUUID() }
-  busy.value = true
-  pickerError.value = ''
-  try {
-    const { data: f } = await runs.post<Facility>('facilities', { ...payload, requestId: lastRegistration.key })
-    facilities.value = [...facilities.value.filter(old => old.id !== f.id), f]
-    addFacility(f.id)
-    lastRegistration.signature = ''
-  } catch (err) { pickerError.value = requestError(err) }
-  finally { busy.value = false }
-}
-
-function toggleDue(id: number) {
-  due.value = due.value.includes(id) ? due.value.filter(point => point !== id) : [...due.value, id]
-  feedback.value = pointLabel(id) + (due.value.includes(id) ? '已标记到期。' : '已取消到期标记。')
-}
-function selectMarker(entry: LocatedFacility) {
-  if (busy.value || savingResult.value) return
-  const { facility: f, cell } = entry
-  if (!locked && tool.value === 'start') return select(cell, [f.lat, f.lng])
-  if (ids.value.includes(f.id)) {
-    openDetails(f.id)
-    if (!locked && tool.value === 'due') toggleDue(f.id)
-  } else select(cell, [f.lat, f.lng])
-}
-function select(cell: Cell, position: Position) {
-  if (busy.value || savingResult.value) return
-  if (version.value === 2 && data.value) cell = containingCell(data.value.cells, ...position) ?? cell
-  resultError.value = ''
-  feedback.value = '格 ' + cell.id + ' · ' + (cell.cover ?? (cell.classification_status === 'failed' ? '地表识别失败' : '无地表分类')) + ' · ' +
-    (cell.elevation_m === null ? '高程缺失' : cell.elevation_m + ' m')
-  if (cell.missing) { feedback.value += ' · ' + cell.missing; return }
-  if (version.value === 2 && (locked || tool.value !== 'start')) {
-    activePoint.value = null
-    pickerError.value = ''
-    configuring.value = false
-    shell.value?.showPanel()
-    picker.value = { cell: cell.id, position: locked ? null : position }
-    return
-  }
-  if (locked) {
-    if (ids.value.includes(cell.id)) openDetails(cell.id)
-  } else if (tool.value === 'start') {
-    start.value = cell
-    tool.value = 'point'
-    feedback.value = cell.id + ' 号格已设为共同起点。'
-  } else {
-    if (!ids.value.includes(cell.id)) ids.value.push(cell.id)
-    pointInfo.value[cell.id] ??= { name: '', items: '' }
-    if (tool.value === 'due') {
-      due.value = due.value.includes(cell.id) ? due.value.filter(id => id !== cell.id) : [...due.value, cell.id]
-      activePoint.value = null
-      feedback.value = pointLabel(cell.id) + (due.value.includes(cell.id) ? '已标记到期。' : '已取消到期标记。')
-    } else openDetails(cell.id)
-  }
-}
-
-onBeforeUnmount(() => controller?.abort())
 </script>

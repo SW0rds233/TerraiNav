@@ -46,7 +46,7 @@ def example(i):
     return [row]
 
 
-class EvidenceCase(unittest.TestCase):
+class EvidenceFixture:
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -109,6 +109,8 @@ class EvidenceCase(unittest.TestCase):
         return self.client.post(self.url+"/retry", headers=headers or self.headers,
                                 json=dict(cell_id=cell, action=action, revision=revision))
 
+
+class EvidenceCase(EvidenceFixture, unittest.TestCase):
     def test_abstain_retains_other_evidence_and_zero_is_not_missing(self):
         result = self.run_map()
         self.assertEqual(result["evidence"]["counts"],

@@ -34,10 +34,10 @@ export async function analyze(region: RegionRequest, session: string, signal: Ab
   throw new Error('等待结果超时，请检查服务状态。')
 }
 
-export async function saveAnalysis(result: TerrainResult, name: string) {
+export async function saveAnalysis(result: TerrainResult, name: string, signal: AbortSignal) {
   const { data } = await axios.post(service + '/api/analyze_map_region/' + result.snapshot_id + '/archive', {
     revision: result.revision, name: name.trim() || '地形核查',
-  }, { headers: accountHeaders(), timeout: 20000 })
+  }, { headers: accountHeaders(), signal, timeout: 20000 })
   if (!data.success) throw new Error(data.error || '历史记录保存失败')
 }
 

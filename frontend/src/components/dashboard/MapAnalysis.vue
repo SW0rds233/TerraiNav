@@ -18,7 +18,7 @@
     </template>
 
     <template #map>
-      <TerrainMapStage ref="map" :tile-source="tileSource" :region="region" :bounds="bounds"
+      <TerrainMapStage ref="map" :original="original" :tile-source="tileSource" :region="region" :bounds="bounds"
         :cells="cells" :result="result" :rows="rows" :cols="cols" :start="start" :selected="selected?.id"
         @bounds="viewport = $event" @select="choose" @error="error = $event" />
     </template>
@@ -47,9 +47,9 @@
           <p v-else class="tn-amber">{{ cells[start - 1]?.missing ? '起点没有有效分值，未生成路线。' : '没有可用的候选路线。' }}</p>
           <div class="tn-line">
             <span>最高 {{ highest }} · 均值 {{ average }}</span>
-            <a :href="service + result.upload_url" target="_blank" rel="noopener" download>原图</a>
-            <a :href="service + result.heatmap_url" target="_blank" rel="noopener" download>经典热图</a>
-            <a v-if="result.pathmap_url" :href="service + result.pathmap_url" target="_blank" rel="noopener" download>路线图</a>
+            <a :href="reportFile(result.upload_url)" :download="result.upload_url.split('/').pop()">原图</a>
+            <a :href="reportFile(result.heatmap_url)" :download="result.heatmap_url.split('/').pop()">经典热图</a>
+            <a v-if="result.pathmap_url" :href="reportFile(result.pathmap_url)" :download="result.pathmap_url.split('/').pop()">路线图</a>
           </div>
           <small>以网格为单位计算直线距离，未校验现场通行条件。热图和路线分别导出为透明图。</small>
         </template>
@@ -58,123 +58,65 @@
     </template>
 
     <p v-if="error" role="alert" class="tn-error">{{ error }}</p>
-    <MapResultPanel ref="inspector" v-if="result && selected" :result="result" :selected="selected" :start="start" :saved="saved"
-      :archived="!!reportId" :retrying="retrying" :saving="saving" @retry="retry"
+    <MapResultPanel ref="inspector" :original="original" v-if="result && selected" :result="result" :selected="selected" :start="start" :saved="saved"
+      :archived="!!reportId" :archive-failed="archiveFailed" @archive="persist" :retrying="retrying" :saving="saving" @retry="retry"
       @select="choose" @focus="focus" @home="overview" @route="expanded = true; map?.showRoute(); shell?.hidePanel()" />
     <div class="tn-section" v-else-if="reportId">
       <p v-if="!error">正在加载判读记录…</p>
       <router-link v-else to="/dashboard/history">返回历史</router-link>
     </div>
-    <template v-else>
-      <header class="tn-section">
-        <div class="tn-line"><h2>{{ busy ? '选区已固定' : '地形分析' }}</h2>
-          <span class="tn-muted">{{ cells.length }} 个分块</span>
-        </div>
-        <p class="tn-muted">格 {{ start }} 出发 · 按行从西北向东编号</p>
-      </header>
-      <div class="tn-scroll">
-        <fieldset class="tn-section tn-stack" :disabled="busy">
-          <label>底图来源
-            <select v-model="tileSource"><option value="esri">卫星影像 · Esri</option><option value="demcontour">等高线地形图</option></select>
-          </label>
-          <label v-if="profile !== 'relief'">初查目的
-            <select v-model="visualProfile">
-              <option value="surface">地表交界初查</option>
-              <option value="shore">单期岸线初查</option>
-            </select>
-          </label>
-          <p class="tn-muted" v-if="profile === 'relief'">地形坡度初查 · 使用高程样本计算坡度，无需模型。格内采样间距小于 90 m 时不评分。</p>
-          <p class="tn-muted" v-else>{{ profile === 'shore' ? '仅核查水陆交界和临岸人工地物，单期影像无法判定变化。' : '按可见地物交界和人工地物安排核查顺序。' }}</p>
-          <div class="tn-pair">
-            <label>行<input type="number" min="1" max="24" v-model.number="rows" /></label>
-            <label>列<input type="number" min="1" max="24" v-model.number="cols" /></label>
-          </div>
-          <p v-if="!cells.length" class="tn-amber">行列数须为 1 至 24 的整数。</p>
-          <div class="tn-coords" v-if="bounds">
-            <span>西北　{{ bounds.north.toFixed(6) }}, {{ bounds.west.toFixed(6) }}</span>
-            <span>东南　{{ bounds.south.toFixed(6) }}, {{ bounds.east.toFixed(6) }}</span>
-          </div>
-        </fieldset>
-        <details class="tn-section" ref="connection" :open="!session" v-show="!busy && profile !== 'relief'">
-          <summary>模型设置</summary>
-          <MapControls v-model="session" />
-        </details>
-        <section class="tn-section tn-stack" v-if="recent.length">
-          <div class="tn-line"><h3>最近分析</h3><router-link to="/dashboard/history">全部记录</router-link></div>
-          <div class="tn-line" v-for="item in recent" :key="item.id"><span>{{ item.name }}</span><small>{{ item.time }}</small></div>
-        </section>
-      </div>
-      <footer class="tn-section tn-stack">
-        <template v-if="busy"><span role="status">{{ progress }} · {{ percent }}%</span><progress :value="percent" max="100"></progress></template>
-        <p v-else class="tn-muted">{{ profile === 'relief' ? '按格心周围四个采样点估算坡度。' : '有图分块将提交至所选模型。' }}初查分达到 50 才参与候选点筛选。</p>
-        <button class="tn-primary" :disabled="busy || !cells.length" @click="canSubmit ? submit() : settings()">
-          {{ busy ? '正在分析…' : canSubmit ? '固定选区并分析' : '配置模型连接' }}<DeskIcon name="arrow" />
-        </button>
-      </footer>
-    </template>
+    <TerrainSetupPanel v-else ref="setup" v-model:rows="rows" v-model:cols="cols" v-model:session="session"
+      v-model:tile-source="tileSource" v-model:visual-profile="visualProfile" :start="start" :profile="profile"
+      :count="cells.length" :bounds="bounds" :busy="busy" :progress="progress" :percent="percent"
+      :recent="recent" :can-submit="canSubmit" @submit="submit" @stop="reset" />
   </WorkbenchShell>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useUserStore } from '../../stores/userStore'
 import WorkbenchShell from './WorkbenchShell.vue'
 import DeskIcon from './DeskIcon.vue'
 import TerrainMapStage from '@/features/terrain/TerrainMapStage.vue'
-import MapControls from './MapControls.vue'
+import TerrainSetupPanel from '@/features/terrain/TerrainSetupPanel.vue'
+import { useTerrainTask } from '@/features/terrain/useTerrainTask'
 import MapResultPanel from './MapResultPanel.vue'
-import { regionCells, routeCells, retryActions, type Retry, type AnalyzedCell, type Profile, type TerrainCell, type TerrainResult, type Viewport } from './terrainGrid'
-import { failure, service } from '@/shared/http/client'
-import { analyze, readReport, recentAnalyses, retryCell, saveAnalysis, type RecentAnalysis, type RegionRequest } from './terrainService'
+import { routeCells, type TerrainCell } from './terrainGrid'
+import { useReportMedia } from '@/shared/http/useReportMedia'
+import { failure, readReportFile } from '@/shared/http/client'
+import * as terrainService from './terrainService'
 
 const reportId = String(useRoute().query.report || '')
 const inspector = ref<InstanceType<typeof MapResultPanel> | null>(null)
 const shell = ref<InstanceType<typeof WorkbenchShell> | null>(null)
 const map = ref<InstanceType<typeof TerrainMapStage> | null>(null)
-const connection = ref<HTMLDetailsElement | null>(null)
+const setup = ref<InstanceType<typeof TerrainSetupPanel> | null>(null)
+const expanded = ref(false)
 const user = useUserStore()
-const taskName = ref('地形核查')
-const session = ref(localStorage.getItem('terrainav_session_token') || '')
-const viewport = shallowRef<Viewport | null>(null)
-const region = shallowRef<RegionRequest>()
-const bounds = computed(() => region.value ?? viewport.value)
-const rows = ref(3), cols = ref(5), start = ref(1)
-const tileSource = ref('esri'), busy = ref(false), expanded = ref(false)
-const visualProfile = ref<'surface' | 'shore'>('surface')
-const profile = computed<Profile>(() => tileSource.value === 'demcontour' ? 'relief' : visualProfile.value)
-const canSubmit = computed(() => profile.value === 'relief' || !!session.value)
-const retrying = ref<number | null>(null), saving = ref(false)
-const progress = ref(''), percent = ref(0), elapsed = ref(''), error = ref(''), saved = ref('')
-const result = shallowRef<TerrainResult | null>(null)
-const selected = shallowRef<AnalyzedCell>()
-const status = computed(() => {
-  if (reportId) return '历史回看'
-  if (retrying.value) return '补查中'
-  if (result.value) {
-    const counts = result.value.evidence.counts
-    if (!counts.success) return counts.failed === result.value.cells.length ? '全部失败' : '无有效评分'
-    return counts.success < result.value.cells.length ? '部分待复核' : '初查完成'
-  }
-  if (busy.value) return '分析中'
-  return profile.value === 'relief' ? '高程计算' : session.value ? '已有会话' : '待连接模型'
+const {
+  taskName, session, viewport, region, bounds, rows, cols, start, tileSource, busy, visualProfile,
+  profile, canSubmit, retrying, saving, progress, percent, elapsed, error, saved, archiveFailed,
+  result, selected, status, cells, recent, reset, open, submit, retry, persist,
+} = useTerrainTask(terrainService, {
+  reportId, account: () => user.user.id, failure,
+  sessionToken: () => localStorage.getItem('terrainav_session_token') || '',
+  forgetSession: () => localStorage.removeItem('terrainav_session_token'),
 })
-const cells = computed(() => result.value?.cells ??
-  (bounds.value ? regionCells(bounds.value, rows.value, cols.value) : []))
+const reportFile = useReportMedia(() => {
+  const data = result.value
+  if (!data) return []
+  return expanded.value ? [data.upload_url, data.heatmap_url, data.pathmap_url] : [data.upload_url]
+}, readReportFile, () => { error.value = '部分归档图片不可用，仍可查看分块证据。' })
+const original = computed(() => result.value && reportFile(result.value.upload_url) || '')
 const valid = computed(() => cells.value.flatMap(c => c.score == null ? [] : [c.score]))
 const average = computed(() => valid.value.length ? (valid.value.reduce((a,b) => a+b, 0) / valid.value.length).toFixed(1) : '—')
 const highest = computed(() => valid.value.length ? Math.max(...valid.value).toFixed(1) : '—')
 const route = computed(() => result.value ? routeCells(result.value) : [])
-const recent = ref<RecentAnalysis[]>([])
-const controller = new AbortController()
-watch([rows, cols], () => { start.value = 1 })
 
 function settings() {
   shell.value?.showPanel()
-  if (connection.value) {
-    connection.value.open = true
-    connection.value.scrollIntoView({ block: 'nearest' })
-  }
+  setup.value?.settings()
 }
 function overview() {
   if (region.value) {
@@ -193,104 +135,13 @@ function choose(cell: TerrainCell) {
   inspector.value?.showDetail()
   shell.value?.showPanel()
 }
-function reset() {
-  result.value = null
-  region.value = selected.value = undefined
-  expanded.value = false
-  error.value = saved.value = ''
-  session.value = localStorage.getItem('terrainav_session_token') || ''
-}
-async function refresh() {
-  if (!user.user.id) return
-  try { recent.value = await recentAnalyses(user.user.id, controller.signal) }
-  catch { recent.value = [] }
-}
 
-async function submit() {
-  const origin = cells.value[start.value - 1]
-  if (reportId || region.value || !viewport.value || !origin || !canSubmit.value || busy.value) return
-  const request = { ...viewport.value, profile: profile.value, rows: rows.value, cols: cols.value,
-    start_point: origin.row + ',' + origin.col, tile_source: tileSource.value }
-  // Keep the preview anchored to this immutable request while the user navigates.
-  region.value = request
-  busy.value = true
-  error.value = ''
-  progress.value = profile.value === 'relief' ? '正在获取地形数据' : '正在采集影像'
-  percent.value = 0
-  const before = performance.now()
-  try {
-    const data = await analyze(request, session.value, controller.signal, (text, value) => {
-      progress.value = text
-      percent.value = value
-    })
-    elapsed.value = ((performance.now() - before) / 1000).toFixed(1)
-    result.value = data
-    selected.value = data.cells[(data.patrol_points[0]?.cell_id ?? start.value) - 1]
-    await nextTick()
-    overview()
-    void persist(data)
-  } catch (e) {
-    error.value = failure(e)
-    region.value = undefined
-    if (error.value.includes('会话')) {
-      session.value = ''
-      localStorage.removeItem('terrainav_session_token')
-    }
-    shell.value?.showPanel()
-  } finally { busy.value = false }
-}
-async function persist(data: TerrainResult) {
-  if (!user.user.id) { saved.value = '未保存'; return }
-  saving.value = true
-  saved.value = '保存中…'
-  try {
-    await saveAnalysis(data, taskName.value)
-    if (result.value === data) saved.value = '已存入历史 v' + data.revision
-    void refresh()
-  } catch (e) {
-    if (result.value === data) saved.value = '保存失败，' + failure(e)
-  } finally { saving.value = false }
-}
-
-async function retry(cell: AnalyzedCell, action: Retry) {
-  const previous = result.value
-  if (!previous || !region.value || reportId || !retryActions(cell).includes(action) || previous.cells[cell.id - 1] !== cell ||
-      saving.value || retrying.value !== null) return
-  retrying.value = cell.id
-  error.value = ''
-  try {
-    const data = await retryCell(previous, cell, action, region.value, session.value, controller.signal)
-    if (result.value !== previous) return
-    result.value = data
-    selected.value = data.cells[(selected.value?.id ?? cell.id) - 1]
-    void persist(data)
-  } catch (e) { error.value = failure(e) }
-  finally { retrying.value = null }
-}
-
-onMounted(async () => {
-  if (!reportId) { void refresh(); return }
-  busy.value = true
-  try {
-    const record = await readReport(reportId, controller.signal)
-    const data = record.result
-    region.value = record.region
-    taskName.value = record.name
-    tileSource.value = record.region.tile_source
-    if (record.region.profile !== 'relief') visualProfile.value = record.region.profile
-    rows.value = data.rows
-    cols.value = data.cols
-    await nextTick()
-    start.value = data.start_point[0] * data.cols + data.start_point[1] + 1
-    result.value = data
-    selected.value = data.cells[(data.patrol_points[0]?.cell_id ?? start.value) - 1]
-    saved.value = '只读历史 v' + data.revision
-    await nextTick()
-    overview()
-  } catch (e) { error.value = failure(e); shell.value?.showPanel() }
-  finally { busy.value = false }
-})
-onBeforeUnmount(() => controller.abort())
+watch(result, (data, previous) => {
+  if (!data) expanded.value = false
+  else if (!previous) overview()
+}, { flush: 'post' })
+watch(error, value => { if (value) shell.value?.showPanel() })
+onMounted(open)
 </script>
 
 <style scoped>

@@ -124,7 +124,8 @@
 import { computed, ref, onMounted } from 'vue'
 import { useUserStore } from '../../stores/userStore'
 import axios from 'axios'
-import { accountHeaders, service as API_BASE_URL } from '@/shared/http/client'
+import { isReportPath, useReportMedia } from '@/shared/http/useReportMedia'
+import { accountHeaders, readReportFile, service as API_BASE_URL } from '@/shared/http/client'
 import { runs, requestError } from './inspectionHistory'
 import { useInspectionDay } from './inspectionResults'
 
@@ -196,7 +197,13 @@ onMounted(() => {
   loadHistories()
 })
 
+const reportFile = useReportMedia(() => historyTasks.value.flatMap(task =>
+  expandedTaskId.value === task.id
+    ? [task.input_image_url, task.route_url, task.heatmap_url]
+    : [task.input_image_url]), readReportFile)
+
 const getImageUrl = (url: string) => {
+  if (isReportPath(url)) return reportFile(url)
   if (!url) return '/pictures/background1.jpg'
 
   if (url.startsWith('/static/')) {
@@ -282,12 +289,24 @@ const formatTime = (time: string) => {
   return new Date(time).toLocaleString('zh-CN')
 }
 
-const downloadReport = (task: HistoryTask) => {
+const downloadReport = async (task: HistoryTask) => {
   if (!task.route_url) {
     alert('该任务缺少路线图')
     return
   }
-  window.open(getImageUrl(task.route_url), '_blank', 'noopener')
+  if (isReportPath(task.route_url)) {
+    try {
+      const cached = reportFile(task.route_url)
+      const link = document.createElement('a')
+      link.href = cached ?? URL.createObjectURL(await readReportFile(task.route_url, new AbortController().signal))
+      link.download = task.task_name + '-路线图.png'
+      link.click()
+      if (!cached) setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    } catch { alert('路线图不可用，请检查登录状态和归档文件。') }
+    return
+  }
+  const url = getImageUrl(task.route_url)
+  if (url && /^(https?:|data:image\/|\/)/.test(url)) window.open(url, '_blank', 'noopener')
 }
 
 const deleteHistory = async (task: HistoryTask) => {
