@@ -98,3 +98,86 @@ class EvidenceVersions(EvidenceFixture, unittest.TestCase):
         self.assertEqual(self.client.get(source["upload_url"], headers=self.headers).status_code, 200)
         self.assertEqual(self.client.get(f"/api/history/{history_id}/terrain",
                                          headers=self.headers).json["result"], source)
+
+    def test_live_and_shared_files_retain_an_authorized_reference(self):
+        self.heights = lambda pts: None
+        result = self.run_map()
+        path = result["heatmap_url"]
+        self.assertEqual(self.client.get(path, headers=self.other).status_code, 404)
+        self.assertEqual(self.client.get(path, headers=self.headers).status_code, 200)
+
+        def archive(version):
+            response = self.client.post(self.url + "/archive", headers=self.headers,
+                                        json=dict(name="杭州", revision=version))
+            return "/api/history/" + str(response.json["history_id"])
+
+        original = archive(1)
+        self.heights = lambda pts: [10] * len(pts)
+        self.assertEqual(self.retry(1, "dem").json["result"]["heatmap_url"], path)
+        copy = archive(2)
+        api.TASKS.pop(self.task_id)
+        self.assertEqual(self.client.delete(original, headers=self.headers).status_code, 200)
+        self.assertEqual(self.client.get(path, headers=self.headers).status_code, 200)
+        self.assertEqual(self.client.delete(copy, headers=self.headers).status_code, 200)
+        self.assertEqual(self.client.get(path, headers=self.headers).status_code, 404)
+
+    def test_old_upload_progress_requires_its_owner_or_original_session(self):
+        payload = dict(owner=1, analyzer=self.analyzer)
+        task, _ = api.create_task_record("get_threat_data", payload)
+        self.addCleanup(api.TASKS.pop, task, None)
+        url = "/api/task_status/" + task
+        self.assertEqual(self.client.get(url, headers=self.other).status_code, 404)
+        self.assertEqual(self.client.get(url, headers=self.headers).status_code, 200)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_outer_rollback_discards_branch_and_revision(self):
+        from terrainav.storage.versions import fork_report, append_revision, read_revision
+
+        history_id, _ = self.archive()
+        with self.session() as db:
+            discarded = fork_report(db, 1, history_id, "discard")
+            db.rollback()
+        with self.session.begin() as db:
+            with self.assertRaises(LookupError):
+                read_revision(db, 1, discarded)
+            branch = fork_report(db, 1, history_id, "keep")
+        with self.session() as db:
+            observations = read_revision(db, 1, branch).observations
+            append_revision(db, 1, branch, 1, "later", observations)
+            db.rollback()
+        with self.session() as db:
+            self.assertEqual(read_revision(db, 1, branch).revision, 1)
+
+    def test_additive_upgrade_keeps_an_existing_sqlite_report_after_reopen(self):
+        from sqlalchemy import create_engine, inspect
+        from sqlalchemy.orm import sessionmaker
+        from models import Base, History, TerrainReport, User
+        from terrainav.storage.reports import pack, read_report
+        from terrainav.storage.versions import fork_report, read_revision
+
+        source = self.run_map()
+        key = self.task_id
+        api.TASKS.pop(key)
+        path = "sqlite:///" + (self.root / "baseline.sqlite").as_posix()
+        engine = create_engine(path)
+        self.addCleanup(engine.dispose)
+        additions = {"terrain_report_files", "evidence_branches", "evidence_revisions"}
+        old = [t for t in Base.metadata.sorted_tables if t.name not in additions]
+        Base.metadata.create_all(engine, tables=old)
+        with engine.begin() as conn:
+            conn.execute(User.__table__.insert(), dict(id=1, username="owner", email="old@example.invalid", password_hash="-"))
+            conn.execute(History.__table__.insert(), dict(id=1, user_id=1, task_name="杭州"))
+            conn.execute(TerrainReport.__table__.insert(), dict(history_id=1, snapshot_id=key, revision=1,
+                                                               payload=pack(source)))
+        before = set(inspect(engine).get_table_names())
+        Base.metadata.create_all(engine)
+        self.assertEqual(set(inspect(engine).get_table_names()) - before, additions)
+        with sessionmaker(bind=engine).begin() as db:
+            branch = fork_report(db, 1, 1, "fresh")
+        engine.dispose()
+        reopened = create_engine(path)
+        self.addCleanup(reopened.dispose)
+        with sessionmaker(bind=reopened)() as db:
+            self.assertEqual(read_report(db, 1, 1), (source, "杭州"))
+            self.assertEqual(read_revision(db, 1, branch).snapshot_id, key)
+            self.assertEqual(len(read_revision(db, 1, branch).observations), 15)

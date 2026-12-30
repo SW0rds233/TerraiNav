@@ -314,6 +314,16 @@ class EvidenceCase(EvidenceFixture, unittest.TestCase):
         self.assertEqual(self.retry(1, revision=2).json["result"]["cells"][0]["score"], 50)
         self.assertEqual(self.calls[15:], [1, 1])
 
+    def test_shore_retry_validates_only_the_fields_that_will_be_adopted(self):
+        self.answer = lambda i: [dict(example(1)[0], features={})] if i == 1 else example(i)
+        original = self.run_map(profile="shore")["cells"][0]
+        self.assertEqual(original["facts"][1]["value"], "单一")
+        self.answer = lambda i: [dict(example(1)[0], boundary=seen("未见", "新判读的交界不会被采纳"))]
+        updated = self.retry(1).json["result"]["cells"][0]
+        self.assertEqual(updated["facts"][1]["value"], "单一")
+        self.assertEqual(updated["facts"][2]["value"], "零散")
+        self.assertEqual(updated["score"], 50)
+
     def test_history_is_idempotent_immutable_and_account_bound(self):
         self.heights = lambda points: None
         original = self.run_map()

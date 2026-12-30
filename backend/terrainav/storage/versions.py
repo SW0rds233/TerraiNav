@@ -29,6 +29,15 @@ class Revision:
     observations: list
 
 
+def _savepoint(db):
+    # SQLite's legacy driver can start a SAVEPOINT before it has sent BEGIN.
+    # Releasing that first savepoint would commit even if the caller rolls back.
+    connection = db.connection()
+    if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN")
+    return db.begin_nested()
+
+
 def _check_request(request_id):
     if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 64:
         raise ValueError("无效的操作编号")
@@ -63,7 +72,7 @@ def fork_report(db, owner, history_id, request_id):
         observations = _observations(data.get("cells", []), data["rows"] * data["cols"])
         branch_id = uuid4().hex
         try:
-            with db.begin_nested():
+            with _savepoint(db):
                 db.add(EvidenceBranch(id=branch_id, user_id=owner, history_id=history_id,
                                       request_id=request_id, head_revision=1))
                 db.flush()
@@ -111,7 +120,7 @@ def append_revision(db, owner, branch_id, expected, request_id, observations):
     head = db.query(EvidenceBranch).filter_by(id=branch_id, user_id=owner, head_revision=expected)
     operation = db.query(EvidenceRevision).filter_by(branch_id=branch_id, request_id=request_id)
     payload = pack(normal)
-    with db.begin_nested():
+    with _savepoint(db):
         if not operation.first() and head.update({"head_revision": expected + 1}, synchronize_session=False) == 1:
             db.add(EvidenceRevision(branch_id=branch_id, revision=expected + 1, parent_revision=expected,
                                     request_id=request_id, payload=payload))

@@ -57,7 +57,7 @@ def parse_fact(key, label, raw, choices):
     return fact(key, label, "影像判读", "failed", reason="字段或依据无效")
 
 
-def visual_facts(profile, raw=None, failure="", skipped=""):
+def visual_facts(profile, raw=None, failure="", skipped="", *, validate=True):
     shore = profile == "shore"
     fields = (("cover", "主要地物", COVERS),
               ("boundary", "水陆交界" if shore else "地物交界", BOUNDARIES),
@@ -71,7 +71,7 @@ def visual_facts(profile, raw=None, failure="", skipped=""):
     secondary = row.get("secondary")
     if secondary in COVERS and secondary != facts[0]["value"]:
         facts[0]["secondary"] = secondary
-    return validate_shore(profile, facts)
+    return validate_shore(profile, facts) if validate else facts
 
 
 def validate_shore(profile, facts, previous=None):
@@ -83,7 +83,7 @@ def validate_shore(profile, facts, previous=None):
     return facts
 
 
-def observe(analyzer, crop, cell_id, profile):
+def observe(analyzer, crop, cell_id, profile, *, retry=False):
     try:
         raw = analyzer.observe_cell(crop, cell_id, visual_prompt(profile))
     except (json.JSONDecodeError, TypeError, IndexError, AttributeError):
@@ -91,7 +91,8 @@ def observe(analyzer, crop, cell_id, profile):
     except Exception:
         # Provider errors can contain credentials and prompts.
         return visual_facts(profile, failure="模型请求失败")
-    return visual_facts(profile, raw)
+    # On retry, only the merged fields participate in cross-field checks.
+    return visual_facts(profile, raw, validate=not retry)
 
 
 def distance_m(a, b):
@@ -204,7 +205,7 @@ def retry_cell(cell, payload, fetch_elevations, action):
         with Image.open(payload["image_path"]) as image:
             crop = image.crop(cell["pixel_window"])
         cell = dict(cell, image_digest=hashlib.sha256(crop.tobytes()).hexdigest())
-        observed = observe(payload["analyzer"], crop, cell["id"], profile)
+        observed = observe(payload["analyzer"], crop, cell["id"], profile, retry=True)
         status = "not_requested" if action == "image" else "failed"
         visual = validate_shore(profile, _replace_fields(visual, observed, status), visual)
     else:
