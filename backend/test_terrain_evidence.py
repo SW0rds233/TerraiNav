@@ -132,6 +132,58 @@ class EvidenceCase(unittest.TestCase):
         self.assertEqual(self.fetches, [75])
         self.assertNotIn("private-example", json.dumps(result))
 
+    def test_scoring_can_reuse_facts_without_mutating_the_prior_report(self):
+        from terrainav.terrain.scoring import assess_cell
+
+        visual = api.evidence.visual_facts("surface", example(1))
+        dem = [dict(key="elevation", value=0, status="success"),
+               dict(key="slope", value=10, status="success")]
+        old = assess_cell({"id": 1}, visual, dem, "surface")
+        self.assertNotIn("points", visual[1])
+        self.assertEqual(old["score"], 50)
+        incomplete = list(old["facts"][:3])
+        incomplete[1] = dict(incomplete[1], status="abstained", value=None, reason="阴影")
+        new = assess_cell(old, incomplete, old["facts"][3:], "surface")
+        self.assertIsNone(new["score"])
+        self.assertFalse(any("points" in f or "maximum" in f for f in new["facts"]))
+        self.assertEqual(old["facts"][1]["points"], 30)
+        self.assertEqual(old["score"], 50)
+
+    def test_mixed_abstention_can_repair_only_failed_fields(self):
+        def incomplete(i):
+            row = example(i)
+            if i == 1:
+                row[0].update(boundary=unclear("阴影"), features={})
+            return row
+
+        self.answer = incomplete
+        self.heights = lambda points: None
+        old = self.run_map()
+        cell = old["cells"][0]
+        self.assertEqual(cell["status"], "abstained")
+        self.assertEqual(cell["retry_actions"], ["model", "dem"])
+        self.assertIsNone(cell["score"])
+        self.assertEqual(self.retry(1, "image").status_code, 400)
+
+        self.heights = lambda points: [21.] * len(points)
+        corrected = self.retry(1, "dem").json["result"]
+        self.assertEqual(len(self.calls), 15)
+        self.assertEqual(corrected["cells"][0]["elevation_m"], 21)
+        self.assertEqual(corrected["cells"][0]["retry_actions"], ["model"])
+        self.assertEqual(corrected["cells"][0]["facts"][:3], cell["facts"][:3])
+        self.answer = lambda i: [dict(example(4)[0], cover=seen("水域", "全图水面"))]
+        new = self.retry(1, "model", revision=2).json["result"]
+        updated = new["cells"][0]
+        self.assertEqual(self.calls[15:], [1])
+        self.assertEqual(updated["facts"][:2], cell["facts"][:2])
+        self.assertEqual(updated["facts"][2]["value"], "集中")
+        self.assertEqual(updated["retry_actions"], [])
+        self.assertIsNone(updated["retry"])
+        self.assertEqual(updated["quality"], "insufficient")
+        self.assertIsNone(updated["score"])
+        self.assertEqual(new["cells"][1:], old["cells"][1:])
+        self.assertEqual(new["path_coords"], old["path_coords"])
+
     def test_failed_cell_retry_replay_and_isolation(self):
         def fail(i):
             if i == 12:

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { regionCells, sample, verifyRegistration, routeCells, reviewQueue, verifyEvidence } from '../src/components/dashboard/terrainGrid.ts'
+import { regionCells, sample, verifyRegistration, routeCells, reviewQueue, retryActions, verifyEvidence } from '../src/components/dashboard/terrainGrid.ts'
 
 const bounds = { north: 30.278211153110348, south: 30.26777788528339,
   west: 120.12086391448976, east: 120.14313697814943 }
@@ -101,4 +101,11 @@ test('Reject changed purpose, stale version, mismatched contributions, totals, p
     change(copy)
     assert.throws(() => verifyEvidence(copy, 'surface', 1))
   }
+})
+
+test('mixed evidence exposes model and DEM independently and reads original v1 actions', () => {
+  assert.deepEqual(retryActions({ retry: 'model', retry_actions: ['model', 'dem'] }), ['model', 'dem'])
+  assert.deepEqual(retryActions({ retry: 'dem' }), ['dem'])
+  assert.deepEqual(retryActions({ retry: null }), [])
+  assert.deepEqual(retryActions({ retry: 'model', retry_actions: [] }), [])
 })

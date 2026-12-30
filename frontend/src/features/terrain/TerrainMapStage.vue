@@ -50,7 +50,8 @@ import TerrainMap from '@/components/dashboard/TerrainMap.vue'
 import type { Bounds } from '@/components/dashboard/facilities'
 import { qualityTypes, type TerrainCell, type TerrainResult, type Viewport } from '@/components/dashboard/terrainGrid'
 import { bands } from '@/components/dashboard/terrainSurface'
-import { failure, loadContour, service } from '@/components/dashboard/terrainService'
+import { loadContour } from '@/components/dashboard/terrainService'
+import { failure, service } from '@/shared/http/client'
 import { useTerrainLayers } from './useTerrainLayers'
 
 const props = defineProps<{

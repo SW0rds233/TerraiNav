@@ -1,8 +1,6 @@
 """Evidence and scoring for registered map cells. No model-generated coordinates or geometry."""
 
-import base64
 import hashlib
-import io
 import json
 import math
 from collections import Counter
@@ -12,26 +10,14 @@ from datetime import datetime, timezone
 from PIL import Image
 
 from inspection import location, pixel_box, world_pixel
+from terrainav.terrain.scoring import (BOUNDARIES, COVERS, DEM_KEYS, FEATURES, PROFILES,
+                                       REASONS, STATES, THRESHOLD, VISUAL_KEYS, assess_cell)
 
 VERSION = "evidence-v1"
 PROMPT_VERSION = "visual-v1"
-THRESHOLD = 50
-PROFILES = {"surface": "地表交界初查", "shore": "单期岸线初查", "relief": "地形坡度初查"}
-COVERS = ("建筑", "道路", "植被", "水域", "裸地", "混合")
-BOUNDARIES = ("未见", "单一", "多处")
-FEATURES = ("未见", "零散", "集中")
-REASONS = {
-    "阴影": "建议换用光照条件不同的影像，或人工核对。",
-    "遮挡": "建议换用其他时相的影像，或现场核对。",
-    "分辨率不足": "需要更清晰的原始影像。仅放大或重复裁切不能增加细节。",
-    "地物混杂": "建议局部详查。先核对原生像素，再决定是否细分。",
-    "边界不清": "建议对照相邻格与原图，必要时局部详查。",
-    "无法辨认": "建议人工复核，必要时补充现场记录。",
-}
 DEM_SOURCE = "Open-Meteo DEM"
 # Quarter-cell offsets must span at least one nominal source sample.
 DEM_SAMPLE_M = 90
-STATES = ("success", "abstained", "failed", "not_requested")
 
 
 def now():
@@ -98,12 +84,8 @@ def validate_shore(profile, facts, previous=None):
 
 
 def observe(analyzer, crop, cell_id, profile):
-    buf = io.BytesIO()
-    crop.convert("RGB").save(buf, format="JPEG", quality=95)
-    block = dict(id=cell_id, geo_x=0, geo_y=0,
-                 base64=base64.b64encode(buf.getvalue()).decode("ascii"))
     try:
-        raw = analyzer._call_api(block, visual_prompt(profile))
+        raw = analyzer.observe_cell(crop, cell_id, visual_prompt(profile))
     except (json.JSONDecodeError, TypeError, IndexError, AttributeError):
         return visual_facts(profile, failure="返回格式无效")
     except Exception:
@@ -171,60 +153,6 @@ def dem_facts(cells, fetch):
         yield [elevation, slope]
 
 
-def decision(items):
-    statuses = {item["status"] for item in items}
-    return next(s for s in ("not_requested", "abstained", "failed", "success") if s in statuses)
-
-
-def assess_cell(cell, visual, dem, profile):
-    """A missing ancillary measurement cannot lower or boost the visible score."""
-    facts = visual + dem
-    by_key = {f["key"]: f for f in facts}
-    relief = profile == "relief"
-    required = ("slope",) if relief else ("cover", "boundary", "features")
-    for f in facts:
-        f["required"] = f["key"] in required
-    fields = [by_key[key] for key in required]
-    state = decision(fields)
-    score = None
-    missing = None
-    retry = None
-    quality = "complete"
-    note = "必需指标有依据，可按分项贡献复核。"
-    if state == "not_requested":
-        quality, missing, retry = "missing", "影像缺失", "image"
-        note = "没有完整影像，未请求模型。仅补取这一格的影像，成功后再判读。"
-    elif state == "abstained":
-        quality, missing = "insufficient", "证据不足"
-        reason = next(f["reason"] for f in fields if f["status"] == state)
-        note = REASONS.get(reason, "建议扩大观测范围或使用更精细的高程数据。")
-    elif state == "failed":
-        quality, missing = "failed", "处理失败"
-        retry = "dem" if relief else "model"
-        note = "重取本格高程样本。" if relief else "模型请求或返回校验失败。可单独重试本格。"
-    else:
-        if relief:
-            slope = by_key["slope"]
-            score = round(100 * min(1, slope["value"] / 40), 1)
-            slope.update(points=score, maximum=100)
-        else:
-            for key, choices, cap in (("boundary", BOUNDARIES, 60), ("features", FEATURES, 40)):
-                f = by_key[key]
-                f.update(points=choices.index(f["value"]) * cap // 2, maximum=cap)
-            score = sum(by_key[k]["points"] for k in ("boundary", "features"))
-        if any(f["status"] != "success" for f in dem):
-            quality = "partial"
-            retry = "dem" if any(f["status"] == "failed" for f in dem) else None
-            note = ("辅助高程数据不完整。补取高程不会调用视觉模型。" if retry else
-                    "当前尺度不能估算坡度。可见地物的评分依据仍然有效。")
-
-    cell.update(cover=by_key["cover"]["value"], elevation_m=by_key["elevation"]["value"],
-                slope_deg=by_key["slope"]["value"], score=score, missing=missing, facts=facts,
-                status=state, model_status=decision(visual), quality=quality,
-                recommendation=note, retry=retry)
-    return cell
-
-
 def initial_observations(payload, progress):
     cells, profile = payload["cells"], payload["profile"]
     rows, cols = payload["rows"], payload["cols"]
@@ -255,27 +183,30 @@ def analyze_snapshot(payload, fetch_elevations, progress):
     visual = initial_observations(payload, progress)
     cells = payload["cells"]
     progress(len(cells), len(cells), "核对高程和逐格依据")
-    for cell, dem in zip(cells, dem_facts(cells, fetch_elevations)):
-        assess_cell(cell, visual[cell["id"]], dem, payload["profile"])
-    return cells
+    return [assess_cell(cell, visual[cell["id"]], dem, payload["profile"])
+            for cell, dem in zip(cells, dem_facts(cells, fetch_elevations))]
 
 
-def retry_cell(cell, payload, fetch_elevations):
-    """The caller works on a copy and only publishes a complete revision."""
-    profile, action = payload["profile"], cell["retry"]
-    previous = cell["facts"]
-    visual = [f for f in previous if f["source"] == "影像判读"]
-    dem = [f for f in previous if f["source"] == DEM_SOURCE]
+def _replace_fields(previous, observed, status):
+    fresh = {field["key"]: field for field in observed}
+    return [fresh[old["key"]] if old["status"] == status else old for old in previous]
+
+
+def retry_cell(cell, payload, fetch_elevations, action):
+    """Only repair the requested source and eligible fields, regardless of provider scope."""
+    profile = payload["profile"]
+    previous = {f["key"]: f for f in cell["facts"]}
+    visual = [previous[k] for k in VISUAL_KEYS]
+    dem = [previous[k] for k in DEM_KEYS]
     if action == "dem":
-        new_dem = next(dem_facts([cell], fetch_elevations))
-        dem = [new if old["status"] == "failed" else old for old, new in zip(dem, new_dem)]
+        dem = _replace_fields(dem, next(dem_facts([cell], fetch_elevations)), "failed")
     elif action in ("model", "image"):
         with Image.open(payload["image_path"]) as image:
             crop = image.crop(cell["pixel_window"])
-        cell["image_digest"] = hashlib.sha256(crop.tobytes()).hexdigest()
-        current = observe(payload["analyzer"], crop, cell["id"], profile)
-        merged = [new if old["status"] != "success" else old for old, new in zip(visual, current)]
-        visual = validate_shore(profile, merged, visual)
+        cell = dict(cell, image_digest=hashlib.sha256(crop.tobytes()).hexdigest())
+        observed = observe(payload["analyzer"], crop, cell["id"], profile)
+        status = "not_requested" if action == "image" else "failed"
+        visual = validate_shore(profile, _replace_fields(visual, observed, status), visual)
     else:
         raise ValueError("该格没有可重试的请求")
     return assess_cell(cell, visual, dem, profile)

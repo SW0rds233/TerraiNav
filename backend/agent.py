@@ -181,13 +181,17 @@ class TerrainAnalyzer:
                 item["Y坐标"] = block["geo_y"]
         return data
 
+    def observe_cell(self, image, cell_id, prompt, *, quality=95):
+        """Send one crop. Field validation and scoring belong to the calling workflow."""
+        buf = io.BytesIO()
+        image.convert("RGB").save(buf, format="JPEG", quality=quality)
+        block = dict(id=cell_id, geo_x=0, geo_y=0, base64=base64.b64encode(buf.getvalue()).decode("ascii"))
+        return self._call_api(block, prompt)
+
     def classify_land_cover(self, image):
         labels = ("建筑", "道路", "植被", "水域", "裸地", "混合")
-        buf = io.BytesIO()
-        image.save(buf, format="JPEG", quality=90)
-        block = dict(id=1, geo_x=0, geo_y=0, base64=base64.b64encode(buf.getvalue()).decode("ascii"))
         prompt = '识别主要地表覆盖，仅返回 [{"类型":"类别"}]。可选类别为' + "、".join(labels)
-        result = self._call_api(block, prompt)
+        result = self.observe_cell(image, 1, prompt, quality=90)
         if not isinstance(result, list) or len(result) != 1 or result[0].get("类型") not in labels:
             raise ValueError("未取得有效地表类别")
         return result[0]["类型"]

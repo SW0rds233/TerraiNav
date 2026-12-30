@@ -127,6 +127,9 @@ def snapshot(bounds, zoom, rows, cols, fetch_tile, elevations, classify=None):
             if isinstance(h, (float, int)) and math.isfinite(h):
                 cell["elevation_m"] = h
 
+    # The optional classifier adds context. Only missing imagery disables a stop.
+    for cell in cells:
+        cell["classification_status"] = "not_requested"
     if classify:
         def classify_cell(cell):
             if cell["missing"]:
@@ -134,9 +137,10 @@ def snapshot(bounds, zoom, rows, cols, fetch_tile, elevations, classify=None):
             x, y = cell["col"]*cell_w, cell["row"]*cell_h
             try:
                 cell["cover"] = classify(cropped.crop((x, y, x+cell_w, y+cell_h)).convert("RGB"))
+                cell["classification_status"] = "success"
             except Exception as exc:
                 logging.warning("格 %s 地表识别失败: %s", cell["id"], type(exc).__name__)
-                cell["missing"] = "地表识别缺失"
+                cell["classification_status"] = "failed"
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(classify_cell, cells))
 

@@ -35,6 +35,7 @@ export type AnalyzedCell = TerrainCell & {
   model_status: Decision
   quality: Quality
   retry: Retry | null
+  retry_actions?: Retry[]
   recommendation: string
   facts: Fact[]
   pixel_window: [number, number, number, number]
@@ -195,6 +196,11 @@ export function verifyEvidence(result: TerrainResult, profile: Profile, revision
   if (result.patrol_points.some(p => (result.cells[p.cell_id - 1]?.score ?? -1) < meta.threshold)) {
     throw new Error('候选中存在不满足初查条件的格子。')
   }
+}
+
+// Older evidence-v1 reports only contain the primary action.
+export function retryActions(cell: Pick<AnalyzedCell, 'retry' | 'retry_actions'>): Retry[] {
+  return cell.retry_actions ?? (cell.retry ? [cell.retry] : [])
 }
 
 export function reviewQueue(result: TerrainResult) {

@@ -124,7 +124,7 @@
 import { computed, ref, onMounted } from 'vue'
 import { useUserStore } from '../../stores/userStore'
 import axios from 'axios'
-import { accountHeaders } from './terrainService'
+import { accountHeaders, service as API_BASE_URL } from '@/shared/http/client'
 import { runs, requestError } from './inspectionHistory'
 import { useInspectionDay } from './inspectionResults'
 
@@ -181,7 +181,6 @@ interface AxiosError {
   }
 }
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000'
 const userStore = useUserStore()
 
 const historyTasks = ref<HistoryTask[]>([])

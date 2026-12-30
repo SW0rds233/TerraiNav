@@ -124,8 +124,9 @@ import DeskIcon from './DeskIcon.vue'
 import TerrainMapStage from '@/features/terrain/TerrainMapStage.vue'
 import MapControls from './MapControls.vue'
 import MapResultPanel from './MapResultPanel.vue'
-import { regionCells, routeCells, type AnalyzedCell, type Profile, type TerrainCell, type TerrainResult, type Viewport } from './terrainGrid'
-import { analyze, failure, readReport, recentAnalyses, retryCell, saveAnalysis, service, type RecentAnalysis, type RegionRequest } from './terrainService'
+import { regionCells, routeCells, retryActions, type Retry, type AnalyzedCell, type Profile, type TerrainCell, type TerrainResult, type Viewport } from './terrainGrid'
+import { failure, service } from '@/shared/http/client'
+import { analyze, readReport, recentAnalyses, retryCell, saveAnalysis, type RecentAnalysis, type RegionRequest } from './terrainService'
 
 const reportId = String(useRoute().query.report || '')
 const inspector = ref<InstanceType<typeof MapResultPanel> | null>(null)
@@ -251,14 +252,14 @@ async function persist(data: TerrainResult) {
   } finally { saving.value = false }
 }
 
-async function retry(cell: AnalyzedCell) {
+async function retry(cell: AnalyzedCell, action: Retry) {
   const previous = result.value
-  if (!previous || !region.value || reportId || !cell.retry || previous.cells[cell.id - 1] !== cell ||
+  if (!previous || !region.value || reportId || !retryActions(cell).includes(action) || previous.cells[cell.id - 1] !== cell ||
       saving.value || retrying.value !== null) return
   retrying.value = cell.id
   error.value = ''
   try {
-    const data = await retryCell(previous, cell, region.value, session.value, controller.signal)
+    const data = await retryCell(previous, cell, action, region.value, session.value, controller.signal)
     if (result.value !== previous) return
     result.value = data
     selected.value = data.cells[(selected.value?.id ?? cell.id) - 1]

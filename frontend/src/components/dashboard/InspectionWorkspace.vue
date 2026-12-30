@@ -76,7 +76,7 @@
         <button v-else-if="data && version === 2" @click="showLibrary">选区设施 {{ visibleFacilities.length }}</button>
       </div>
       <p v-if="data" class="tn-muted">{{ data.rows }} 行 × {{ data.cols }} 列 · 可用 {{ available.length }}/{{ data.cells.length }} 格 ·
-        {{ capturedClassification ? '地表识别' : '卫星影像' }}</p>
+        {{ classificationFailures ? `地表识别失败 ${classificationFailures} 格，仍可巡查` : capturedClassification ? '地表识别' : '卫星影像' }}</p>
     </header>
     <p v-if="error" class="tn-error" role="alert">{{ error }}</p>
     <div class="tn-scroll">
@@ -180,22 +180,15 @@ import axios from 'axios'
 import WorkbenchShell from './WorkbenchShell.vue'
 import DeskIcon from './DeskIcon.vue'
 import LayerPicker from './LayerPicker.vue'
-import { accountHeaders } from './terrainService'
+import { previewRegrid } from '@/features/inspection/regrid'
+import { fetchInspectionSnapshot, loadInspectionRun, type PointInfo, type SavedRun } from '@/features/inspection/inspectionRequests'
 import InspectionMap from './InspectionMap.vue'
 import FacilityPicker from './FacilityPicker.vue'
 import { containingCell, facilityStop, locateFacilities, type Facility, type Bounds, type Snapshot, type LocatedFacility } from './facilities'
-import type { Cell, Position, ReviewOrder } from './inspectionPlan'
+import type { Cell, Position } from './inspectionPlan'
 import InspectionStrategyPanel from '@/features/inspection/InspectionStrategyPanel.vue'
 import { useInspectionPlans } from '@/features/inspection/useInspectionPlans'
 
-interface PointInfo { name: string; items: string }
-interface SavedRun {
-  version: 1 | 2; name: string; snapshot: Snapshot; start: number; points: number[]
-  facilities?: Facility[]
-  due: number[]; speed: number; budget: number; classified: boolean
-  pointInfo?: Record<number, PointInfo>
-  reviewOrder?: ReviewOrder
-}
 const route = useRoute(), router = useRouter()
 const runId = String(route.query.run || route.query.copy || '')
 const locked = Boolean(route.query.run)
@@ -328,13 +321,10 @@ onMounted(async () => {
   busy.value = true
   controller = new AbortController()
   try {
-    const requestOptions = { signal: controller.signal }
-    const [{ data: r }, { data: savedResults }] = await Promise.all([
-      runs.get<SavedRun>(runId, requestOptions), runs.get<PointResult[]>(runId + '/results', requestOptions),
-    ])
-    if (r.version !== 1 && r.version !== 2) throw new Error('未知任务版本')
+    const { record: r, results: savedResults, facilities: registry } =
+      await loadInspectionRun(runId, locked, controller.signal)
     version.value = r.version
-    facilities.value = r.version === 2 && !locked ? (await runs.get<Facility[]>('facilities', requestOptions)).data : r.facilities ?? []
+    facilities.value = registry
     rows.value = r.snapshot.rows
     cols.value = r.snapshot.cols
     data.value = r.snapshot
@@ -384,6 +374,7 @@ async function save() {
   } finally { busy.value = false }
 }
 const capturedClassification = ref(false)
+const classificationFailures = computed(() => available.value.filter(c => c.classification_status === 'failed').length)
 async function capture(sameRegion: boolean) {
   if (!bounds.value || busy.value || locked) return
   if (![rows.value, cols.value].every(n => Number.isInteger(n) && n >= 1 && n <= 24)) {
@@ -397,29 +388,23 @@ async function capture(sameRegion: boolean) {
   error.value = ''
   controller = new AbortController()
   try {
-    const base = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000'
-    const [result, registry] = await Promise.all([
-      axios.post<Snapshot>(base + '/api/inspection_snapshot', request, {
-        signal: controller.signal, timeout: 480000,
-        headers: { ...accountHeaders(), 'X-Session-Token': localStorage.getItem('terrainav_session_token') || '' },
-      }),
-      runs.get<Facility[]>('facilities', { signal: controller.signal }),
-    ])
-    const next = { ...result.data, zoom: request.zoom }
-    const nextLocations = locateFacilities(registry.data, next)
-    const keep = version.value === 2 ? ids.value.filter(id => {
-      const entry = nextLocations.get(id)
-      return entry && !entry.cell.missing
-    }) : []
-    const origin = start.value ? containingCell(next.cells, ...start.value.center) : null
-    start.value = origin && !origin.missing ? origin : null
-    pointInfo.value = Object.fromEntries(keep.map(id => [id, pointInfo.value[id]!]))
-    due.value = due.value.filter(id => keep.includes(id))
-    ids.value = keep
+    const { next, registry } = await fetchInspectionSnapshot(request, controller.signal)
+    const changes = previewRegrid({
+      version: version.value, points: ids.value, due: due.value, start: start.value,
+    }, registry, next)
+    if (changes.removed.length || changes.lostStart) {
+      const labels = changes.removed.map(id => (version.value === 2 ? 'F-' : '格 ') + id + ' ' + pointLabel(id))
+      if (changes.lostStart) labels.push('当前起点')
+      if (!window.confirm('继续后将从本次草稿移出以下位置，设施库保持不变。\n' + labels.join('\n'))) return
+    }
+    start.value = changes.start
+    pointInfo.value = Object.fromEntries(changes.points.map(id => [id, pointInfo.value[id]!]))
+    due.value = changes.due
+    ids.value = changes.points
     activePoint.value = null
     picker.value = null
     version.value = 2
-    facilities.value = registry.data
+    facilities.value = registry
     tool.value = start.value ? 'point' : 'start'
     feedback.value = ''
     data.value = next
@@ -428,7 +413,7 @@ async function capture(sameRegion: boolean) {
     shell.value?.hidePanel()
     capturedClassification.value = request.classify
   } catch (err) {
-    error.value = axios.isAxiosError(err) ? err.response?.data?.error || err.message : '获取选区失败'
+    error.value = requestError(err)
   } finally { busy.value = false; pendingBounds.value = null }
 }
 
@@ -477,7 +462,7 @@ function select(cell: Cell, position: Position) {
   if (busy.value || savingResult.value) return
   if (version.value === 2 && data.value) cell = containingCell(data.value.cells, ...position) ?? cell
   resultError.value = ''
-  feedback.value = '格 ' + cell.id + ' · ' + (cell.cover ?? '无地表分类') + ' · ' +
+  feedback.value = '格 ' + cell.id + ' · ' + (cell.cover ?? (cell.classification_status === 'failed' ? '地表识别失败' : '无地表分类')) + ' · ' +
     (cell.elevation_m === null ? '高程缺失' : cell.elevation_m + ' m')
   if (cell.missing) { feedback.value += ' · ' + cell.missing; return }
   if (version.value === 2 && (locked || tool.value !== 'start')) {

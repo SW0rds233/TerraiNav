@@ -30,7 +30,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import axios from 'axios'
-import { service, failure, accountHeaders } from './terrainService'
+import { service, failure, accountHeaders } from '@/shared/http/client'
 
 const PROVIDER_PRESETS: Record<string, { baseUrl: string; models: string[] }> = {
   dashscope: { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', models: ['qwen3.6-plus', 'qwen-vl-max', 'qwen-vl-plus'] },

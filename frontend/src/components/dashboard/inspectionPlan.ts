@@ -8,6 +8,7 @@ export interface Cell {
   se: Position
   elevation_m: number | null
   cover: string | null
+  classification_status?: 'not_requested' | 'success' | 'failed'
   missing: string | null
 }
 

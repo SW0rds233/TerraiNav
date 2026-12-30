@@ -1,16 +1,8 @@
 import axios from 'axios'
-import type { AnalyzedCell, Profile, TerrainResult, Viewport } from './terrainGrid'
+import type { AnalyzedCell, Profile, Retry, TerrainResult, Viewport } from './terrainGrid'
 import { verifyRegistration, verifyEvidence } from './terrainGrid'
 
-export const service = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000'
-export function accountHeaders() {
-  return { Authorization: 'Bearer ' + (localStorage.getItem('terrainav_token') || '') }
-}
-
-export function failure(e: unknown): string {
-  if (axios.isAxiosError(e)) return e.response?.data?.error || e.message
-  return e instanceof Error ? e.message : '请求失败，请稍后再试。'
-}
+import { accountHeaders, service } from '@/shared/http/client'
 export interface RegionRequest extends Viewport {
   profile: Profile
   rows: number
@@ -49,10 +41,10 @@ export async function saveAnalysis(result: TerrainResult, name: string) {
   if (!data.success) throw new Error(data.error || '历史记录保存失败')
 }
 
-export async function retryCell(previous: TerrainResult, cell: AnalyzedCell, region: RegionRequest,
+export async function retryCell(previous: TerrainResult, cell: AnalyzedCell, action: Retry, region: RegionRequest,
                                 session: string, signal: AbortSignal) {
   const { data } = await axios.post(service + '/api/analyze_map_region/' + previous.snapshot_id + '/retry', {
-    cell_id: cell.id, action: cell.retry, revision: previous.revision,
+    cell_id: cell.id, action, revision: previous.revision,
   }, { headers: { ...accountHeaders(), 'X-Session-Token': session }, signal, timeout: 480000 })
   if (!data.success) throw new Error(data.error || '单格补查失败')
   const updated: TerrainResult = data.result

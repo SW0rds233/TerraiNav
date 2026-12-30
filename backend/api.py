@@ -1536,17 +1536,17 @@ def retry_observation(task_id):
             return jsonify(success=True, result=result)
         if result["revision"] != revision:
             return jsonify(success=False, error="结果版本已更新，请查看新版本"), 409
-        if not 1 <= cell_id <= len(result["cells"]) or result["cells"][cell_id-1]["retry"] != action:
+        if not 1 <= cell_id <= len(result["cells"]) or action not in result["cells"][cell_id-1]["retry_actions"]:
             return jsonify(success=False, error="本格不支持该补查操作"), 400
         payload = dict(task["payload"])
         if action != "dem" and session_analyzer(payload["owner"]) is not payload["analyzer"]:
             return jsonify(success=False, error="模型会话不符，未发起新请求"), 403
         cells = list(result["cells"])
-        cell = cells[cell_id-1] = deepcopy(cells[cell_id-1])
+        cell = deepcopy(cells[cell_id-1])
         try:
             if action == "image" and not replace_missing_image(payload, cell):
                 return jsonify(success=False, error="本格影像仍不完整，已保留原版本"), 502
-            evidence.retry_cell(cell, payload, _fetch_elevations)
+            cell = cells[cell_id-1] = evidence.retry_cell(cell, payload, _fetch_elevations, action)
             cell["observation_revision"] = revision + 1
             payload["cells"] = cells
             updated = map_result(task_id, payload, cells, revision + 1, result)

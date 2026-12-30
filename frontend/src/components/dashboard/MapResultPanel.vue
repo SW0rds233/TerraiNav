@@ -23,10 +23,14 @@
           </div>
         </div>
         <p :class="selected.score == null ? 'tn-amber' : 'tn-muted'">{{ selected.recommendation }}</p>
-        <button v-if="selected.retry && !archived" class="tn-primary" :disabled="retrying !== null || saving"
-          @click="emit('retry', selected)">
-          {{ retrying === selected.id ? '补查中…' : retryLabels[selected.retry] }}
-        </button>
+        <template v-if="!archived && actions.length">
+          <small v-if="actions.includes('model')" class="tn-muted">重试将发送本格完整裁图，只更新失败字段，保留原判读和拒判。</small>
+          <small v-if="actions.includes('dem')" class="tn-muted">补高程不调用模型。</small>
+          <button v-for="action in actions" :key="action" class="tn-primary"
+            :disabled="retrying !== null || saving" @click="emit('retry', selected, action)">
+            {{ retryLabels[action] }}
+          </button>
+        </template>
         <div class="tn-pair">
           <button class="tn-outline" @click="emit('focus', selected)"><DeskIcon name="search" />放大查看</button>
           <button class="tn-outline" @click="emit('home')"><DeskIcon name="area" />返回全局</button>
@@ -98,17 +102,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import DeskIcon from './DeskIcon.vue'
-import { reviewQueue, qualityTypes, type AnalyzedCell, type Fact, type TerrainResult } from './terrainGrid'
-import { service } from './terrainService'
+import { reviewQueue, retryActions, qualityTypes, type Retry, type AnalyzedCell, type Fact, type TerrainResult } from './terrainGrid'
+import { service } from '@/shared/http/client'
 const props = defineProps<{
   result: TerrainResult; selected: AnalyzedCell; start: number; saved: string
   archived: boolean; retrying: number | null; saving: boolean
 }>()
 const emit = defineEmits<{
-  select: [cell: AnalyzedCell]; focus: [cell: AnalyzedCell]; retry: [cell: AnalyzedCell]; home: []; route: []
+  select: [cell: AnalyzedCell]; focus: [cell: AnalyzedCell]; retry: [cell: AnalyzedCell, action: Retry]; home: []; route: []
 }>()
 const code = (id: number) => String(id).padStart(2, '0')
 const score = (cell: AnalyzedCell) => cell.score?.toFixed(1).replace(/\.0$/, '') ?? '—'
+const actions = computed(() => retryActions(props.selected))
 const retryLabels = { image: '补取本格影像并判读', model: '重试本格判读', dem: '补取本格高程' }
 const tab = ref<'detail' | 'all' | 'queue'>('detail')
 const scroll = ref<HTMLElement>()

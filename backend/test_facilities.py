@@ -64,6 +64,9 @@ class FacilityTest(unittest.TestCase):
         facilities = [self.register("西灯", 120.2), self.register("东灯", 120.8)]
         for cols in (1, 2):
             record = self.record(cols, facilities)
+            if cols == 2:
+                for cell in record['snapshot']['cells']:
+                    cell.update(cover=None, classification_status='failed')
             response, url = self.save(record)
             self.assertEqual(response.status_code, 200, response.data)
             self.assertEqual(self.client.get(url, headers=self.a).json, record)
