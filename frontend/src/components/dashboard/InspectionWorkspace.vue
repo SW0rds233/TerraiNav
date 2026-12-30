@@ -37,15 +37,15 @@
         <LayerPicker>
           <label><input type="checkbox" v-model="grid" />分块网格</label>
           <label><input type="checkbox" v-model="imagery" :disabled="!data" />快照影像</label>
-          <label><input type="checkbox" v-model="showRoute" />巡查路线</label>
-          <label><input type="checkbox" v-model="both" :disabled="!showRoute" />叠加两条路线</label>
+          <label><input type="checkbox" v-model="strategy.showRoute" />巡查路线</label>
+          <label><input type="checkbox" v-model="strategy.both" :disabled="!strategy.showRoute" />叠加两条路线</label>
         </LayerPicker>
       </div>
       <div class="tn-float tn-legend">
         <template v-if="data">
           <span><i class="tn-dot white"></i>起点 {{ start?.id ?? '待选' }}</span>
-          <span v-if="showRoute"><i class="tn-dot"></i>{{ both ? '例行巡查' : current?.name }}</span>
-          <span v-if="both && showRoute" class="tn-amber">┄ 到期复查</span>
+          <span v-if="strategy.showRoute"><i class="tn-dot"></i>{{ strategy.both ? '例行巡查' : current?.name }}</span>
+          <span v-if="strategy.both && strategy.showRoute" class="tn-amber">┄ 到期复查</span>
           <span v-if="deferred.length" class="tn-amber">顺延 {{ deferred.length }}</span>
           <span v-if="available.length < data.cells.length">缺失 {{ data.cells.length - available.length }}</span>
         </template>
@@ -64,27 +64,9 @@
       <span v-else>{{ !data ? '待固定选区' : !start ? '待设置起点' : !ids.length ? '待添加检查点' : '请检查速度和时限' }}</span>
     </template>
     <template #fold>
-      <div class="tn-fold-body">
-        <div class="tn-line">
-          <strong>到期复查 · 策略对比</strong>
-          <span class="tn-muted">每处 1 min · 含返程</span>
-        </div>
-        <div class="tn-pair">
-          <label>速度 km/h<input type="number" v-model.number="speed" min="0.1" step="0.1" :disabled="locked" /></label>
-          <label>时限 min<input type="number" v-model.number="budget" min="1" :disabled="locked" /></label>
-        </div>
-        <p v-if="!validParams" class="tn-amber">请填写大于零的速度和时限。</p>
-        <template v-else-if="comparisons">
-          <button class="tn-strategy" v-for="item in comparisons" :key="item.order"
-            :aria-pressed="reviewOrder === item.order" :disabled="locked && item.order !== reviewOrder"
-            @click="reviewOrder = item.order; routine = false">
-            <span>{{ item.label }}</span><span>覆盖 {{ item.result.visited.length }}/{{ reviewPoints.length }}</span>
-            <span>{{ item.result.distance.toFixed(0) }} m</span><span>{{ item.result.minutes.toFixed(1) }} min</span>
-            <span class="tn-amber">顺延 {{ item.result.deferred.length }} 处</span>
-          </button>
-        </template>
-        <p v-else class="tn-muted">设置起点并标记到期检查点后可对比方案。</p>
-      </div>
+      <InspectionStrategyPanel v-model:speed="strategy.speed" v-model:budget="strategy.budget"
+        :locked="locked" :valid-params="validParams" :comparisons="comparisons"
+        :due-count="reviewPoints.length" :review-order="strategy.order" @choose="selectOrder" />
     </template>
 
     <header class="tn-section">
@@ -118,11 +100,11 @@
       <template v-else-if="data">
         <div class="tn-section tn-stack">
           <div class="tn-segments">
-            <button :aria-pressed="!current?.review" @click="routine = true">例行巡查 {{ ids.length }}</button>
-            <button :aria-pressed="!!current?.review" @click="routine = false" :disabled="!reviewPoints.length">到期复查 {{ reviewPoints.length }}</button>
+            <button :aria-pressed="!current?.review" @click="strategy.routine = true">例行巡查 {{ ids.length }}</button>
+            <button :aria-pressed="!!current?.review" @click="strategy.routine = false" :disabled="!reviewPoints.length">到期复查 {{ reviewPoints.length }}</button>
           </div>
           <div class="tn-line"><strong>{{ start ? '起点 · 格 ' + start.id : '起点待选' }}</strong>
-            <button @click="expanded = true">{{ speed }} km/h · {{ budget }} min</button>
+            <button @click="expanded = true">{{ strategy.speed }} km/h · {{ strategy.budget }} min</button>
           </div>
           <p v-if="!locked" class="tn-muted">{{ toolHint }}</p>
           <p v-else class="tn-muted">查看检查点可回填结果。到期清单随复查日期更新。</p>
@@ -202,7 +184,9 @@ import { accountHeaders } from './terrainService'
 import InspectionMap from './InspectionMap.vue'
 import FacilityPicker from './FacilityPicker.vue'
 import { containingCell, facilityStop, locateFacilities, type Facility, type Bounds, type Snapshot, type LocatedFacility } from './facilities'
-import { plan, type Cell, type Position, type ReviewOrder } from './inspectionPlan'
+import type { Cell, Position, ReviewOrder } from './inspectionPlan'
+import InspectionStrategyPanel from '@/features/inspection/InspectionStrategyPanel.vue'
+import { useInspectionPlans } from '@/features/inspection/useInspectionPlans'
 
 interface PointInfo { name: string; items: string }
 interface SavedRun {
@@ -217,8 +201,8 @@ const runId = String(route.query.run || route.query.copy || '')
 const locked = Boolean(route.query.run)
 const taskName = ref('双任务巡查')
 const shell = ref<InstanceType<typeof WorkbenchShell> | null>(null)
-const expanded = ref(false), configuring = ref(!runId), routine = ref(false)
-const grid = ref(true), showRoute = ref(true), both = ref(false), imagery = ref(true)
+const expanded = ref(false), configuring = ref(!runId)
+const grid = ref(true), imagery = ref(true)
 const pendingBounds = ref<Bounds | null>(null)
 function configure() {
   configuring.value = true
@@ -233,7 +217,7 @@ function inspect(id: number) {
 let saveId = crypto.randomUUID()
 const selector = ref<InstanceType<typeof InspectionMap> | null>(null)
 const bounds = ref<(Bounds & { zoom: number }) | null>(null)
-const rows = ref(3), cols = ref(5), speed = ref(4), budget = ref(20)
+const rows = ref(3), cols = ref(5)
 const classify = ref(false), busy = ref(false), error = ref(''), feedback = ref('')
 const data = shallowRef<Snapshot | null>(null)
 const version = ref<1 | 2>(2)
@@ -276,7 +260,6 @@ function chooseTool(mode: MapTool) {
 }
 const start = shallowRef<Cell | null>(null)
 const ids = ref<number[]>([]), due = ref<number[]>([])
-const reviewOrder = ref<ReviewOrder>('entered')
 const results = ref<Record<number, PointResult>>({})
 const savingResult = ref(false), resultError = ref('')
 const today = useInspectionDay()
@@ -330,54 +313,28 @@ function removePoint(id: number) {
   activePoint.value = null
 }
 const available = computed(() => data.value?.cells.filter(c => !c.missing) ?? [])
-const validSpeed = computed(() => Number.isFinite(speed.value) && speed.value > 0)
-const validParams = computed(() => validSpeed.value &&
-  Number.isFinite(budget.value) && budget.value > 0)
-const reviewChoices = [
-  { order: 'entered', label: '按录入顺序' },
-  { order: 'nearest', label: '就近巡查' },
-] as const
-const comparisons = computed(() => {
-  const origin = start.value, snap = data.value
-  if (!origin || !snap || !validParams.value) return null
-  const stops = reviewPoints.value.map(stopOf)
-  return reviewChoices.map(choice => ({
-    ...choice, result: plan(origin, stops, speed.value, budget.value, choice.order),
+const { options: strategy, validParams, comparisons, current, reviewLabel, visits, deferred, routes, selectOrder } =
+  useInspectionPlans(() => ({
+    start: start.value,
+    ordered: ids.value.map(stopOf),
+    due: reviewPoints.value.map(stopOf),
   }))
-})
-const plans = computed(() => {
-  if (!start.value || !data.value) return []
-  const ordered = ids.value.map(stopOf)
-  return [
-    { name: '例行巡查', description: '按录入顺序访问全部检查点', color: '#54ead6', review: false,
-      result: validSpeed.value ? plan(start.value, ordered, speed.value) : null },
-    { name: '到期复查', description: '按所选策略，在时限内复查到期点', color: both.value ? '#ffbc63' : '#54ead6', review: true,
-      result: comparisons.value?.find(entry => entry.order === reviewOrder.value)?.result ?? null },
-  ]
-})
 const selectedCells = computed(() => new Set(ids.value.map(gridOf).filter((n): n is number => n !== undefined)))
 const dueCells = computed(() => new Set(reviewPoints.value.map(gridOf).filter((n): n is number => n !== undefined)))
-const current = computed(() => plans.value[reviewPoints.value.length && !routine.value ? 1 : 0])
-const reviewLabel = computed(() => reviewChoices.find(c => c.order === reviewOrder.value)?.label)
-const visits = computed(() => current.value?.result?.visited.map(p => p.id) ?? [])
-const deferred = computed(() => current.value?.result?.deferred.map(p => p.id) ?? [])
 const displayIds = computed(() => [...new Set([...visits.value, ...deferred.value, ...ids.value])])
-const routes = computed(() => !showRoute.value ? [] : plans.value.flatMap(p =>
-  (both.value || p === current.value) && p.result?.visited.length
-    ? [{ route: p.result.route, color: p.color, review: p.review }] : []))
 let controller: AbortController | undefined
 onMounted(async () => {
   if (!runId) return
   busy.value = true
   controller = new AbortController()
   try {
-    const options = { signal: controller.signal }
+    const requestOptions = { signal: controller.signal }
     const [{ data: r }, { data: savedResults }] = await Promise.all([
-      runs.get<SavedRun>(runId, options), runs.get<PointResult[]>(runId + '/results', options),
+      runs.get<SavedRun>(runId, requestOptions), runs.get<PointResult[]>(runId + '/results', requestOptions),
     ])
     if (r.version !== 1 && r.version !== 2) throw new Error('未知任务版本')
     version.value = r.version
-    facilities.value = r.version === 2 && !locked ? (await runs.get<Facility[]>('facilities', options)).data : r.facilities ?? []
+    facilities.value = r.version === 2 && !locked ? (await runs.get<Facility[]>('facilities', requestOptions)).data : r.facilities ?? []
     rows.value = r.snapshot.rows
     cols.value = r.snapshot.cols
     data.value = r.snapshot
@@ -393,9 +350,9 @@ onMounted(async () => {
       due.value = [...reviewPoints.value]
       results.value = {}
     }
-    speed.value = r.speed
-    budget.value = r.budget
-    reviewOrder.value = r.reviewOrder ?? 'entered'
+    strategy.speed = r.speed
+    strategy.budget = r.budget
+    strategy.order = r.reviewOrder ?? 'entered'
     classify.value = r.classified
     capturedClassification.value = r.classified
     taskName.value = locked ? r.name : r.name.slice(0, 195) + '（副本）'
@@ -415,8 +372,8 @@ async function save() {
   error.value = ''
   const record: SavedRun = { version: version.value, name: taskName.value, snapshot: data.value,
     facilities: version.value === 2 ? ids.value.map(id => located.value.get(id)!.facility) : undefined,
-    start: start.value.id, points: ids.value, due: due.value, speed: speed.value,
-    budget: budget.value, reviewOrder: reviewOrder.value,
+    start: start.value.id, points: ids.value, due: due.value, speed: strategy.speed,
+    budget: strategy.budget, reviewOrder: strategy.order,
     classified: capturedClassification.value, pointInfo: pointInfo.value }
   try {
     await runs.post('', { id: saveId, name: taskName.value, record })

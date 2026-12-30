@@ -18,49 +18,9 @@
     </template>
 
     <template #map>
-      <TerrainMap ref="map" :tile-source="tileSource" :region="region" :cells="cells" :result="result"
-        :original="result ? service + result.upload_url : ''" :start="start" :selected="selected?.id"
-        :grid="grid" :heat="heat" :path="path" :mode="mode" :palette="palette" :opacity="opacity"
-        :path-opacity="pathOpacity" :compare="compare" :contour="contour" :contour-opacity="contourOpacity"
-        @bounds="viewport = $event" @select="choose" />
-      <div class="tn-float tn-tools" v-if="result" role="group" aria-label="热图显示">
-        <button v-for="view in modes" :key="view.id" :aria-pressed="heat && mode === view.id"
-          @click="mode = view.id; heat = true">{{ view.label }}</button>
-      </div>
-      <div v-else class="tn-float tn-tools"><DeskIcon name="grid" />{{ rows }} 行 × {{ cols }} 列</div>
-      <div class="tn-map-actions">
-        <button class="tn-float" v-if="result" :aria-pressed="compare" @click="compare = !compare; heat = true">
-          <DeskIcon name="split" />底图对照
-        </button>
-        <LayerPicker>
-          <label><input type="checkbox" v-model="grid" />分块网格</label>
-          <template v-if="result">
-            <label><input type="checkbox" v-model="heat" />{{ mode === 'quality' ? '不确定性' : '态势热图' }}</label>
-            <label v-if="heat">不透明度 {{ opacity }}%
-              <input aria-label="热图不透明度" v-model.number="opacity" type="range" min="0" max="100" />
-            </label>
-            <label v-if="mode !== 'quality'">色带<select v-model="palette"><option value="field">蓝绿黄红</option><option value="classic">经典绿黄红</option></select></label>
-            <label><input type="checkbox" v-model="path" :disabled="!result.path_coords?.length" />规划路线</label>
-            <label v-if="path">路线不透明度 {{ pathOpacity }}%<input type="range" min="0" max="100" v-model.number="pathOpacity" /></label>
-          </template>
-          <button class="tn-outline" :disabled="contourBusy || !viewport" @click="toggleContour">{{ contourBusy ? '正在取高程…' : contour ? '隐藏等高线' : '叠加地形等高线' }}</button>
-          <label v-if="contour">等高线不透明度 {{ contourOpacity }}%<input type="range" min="0" max="100" v-model.number="contourOpacity" /></label>
-        </LayerPicker>
-      </div>
-      <div class="tn-float tn-legend quality-legend" v-if="result && heat && mode === 'quality'">
-        <strong>判读状态</strong>
-        <span v-for="q in qualityTypes" :key="q.label"><i :style="{ backgroundColor: q.color }" />{{ q.label }}</span>
-      </div>
-      <div class="tn-float tn-legend" v-else-if="result && heat">
-        <div><strong>待核查分</strong><small>{{ mode === 'raw' ? '原始分值' : mode === 'lines' ? '每 10 分一线' : '趋势示意' }}</small></div>
-        <div><div class="tn-band" :style="{ background: 'linear-gradient(90deg,' + bands[palette].join(',') + ')' }"></div>
-          <div class="tn-ticks"><span v-for="v in [0,20,40,60,80,100]" :key="v">{{ v }}</span></div>
-        </div>
-        <span><i class="tn-hatch"></i>无分</span>
-      </div>
-      <div v-else class="tn-float tn-legend">
-        <DeskIcon name="pin" />{{ region ? '固定选区 · 起点格 ' + start : '拖动地图选区，点击格子设置起点' }}
-      </div>
+      <TerrainMapStage ref="map" :tile-source="tileSource" :region="region" :bounds="bounds"
+        :cells="cells" :result="result" :rows="rows" :cols="cols" :start="start" :selected="selected?.id"
+        @bounds="viewport = $event" @select="choose" @error="error = $event" />
     </template>
 
     <template #summary>
@@ -100,7 +60,7 @@
     <p v-if="error" role="alert" class="tn-error">{{ error }}</p>
     <MapResultPanel ref="inspector" v-if="result && selected" :result="result" :selected="selected" :start="start" :saved="saved"
       :archived="!!reportId" :retrying="retrying" :saving="saving" @retry="retry"
-      @select="choose" @focus="focus" @home="overview" @route="expanded = true; path = true; shell?.hidePanel()" />
+      @select="choose" @focus="focus" @home="overview" @route="expanded = true; map?.showRoute(); shell?.hidePanel()" />
     <div class="tn-section" v-else-if="reportId">
       <p v-if="!error">正在加载判读记录…</p>
       <router-link v-else to="/dashboard/history">返回历史</router-link>
@@ -157,24 +117,20 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import axios from 'axios'
 import { useRoute } from 'vue-router'
 import { useUserStore } from '../../stores/userStore'
 import WorkbenchShell from './WorkbenchShell.vue'
 import DeskIcon from './DeskIcon.vue'
-import LayerPicker from './LayerPicker.vue'
+import TerrainMapStage from '@/features/terrain/TerrainMapStage.vue'
 import MapControls from './MapControls.vue'
-import TerrainMap from './TerrainMap.vue'
 import MapResultPanel from './MapResultPanel.vue'
-import type { Bounds } from './facilities'
-import { qualityTypes, regionCells, routeCells, type AnalyzedCell, type Profile, type TerrainCell, type TerrainResult, type Viewport } from './terrainGrid'
-import { bands, type Palette, type Surface } from './terrainSurface'
-import { accountHeaders, analyze, failure, readReport, retryCell, saveAnalysis, service, type RegionRequest } from './terrainService'
+import { regionCells, routeCells, type AnalyzedCell, type Profile, type TerrainCell, type TerrainResult, type Viewport } from './terrainGrid'
+import { analyze, failure, readReport, recentAnalyses, retryCell, saveAnalysis, service, type RecentAnalysis, type RegionRequest } from './terrainService'
 
 const reportId = String(useRoute().query.report || '')
 const inspector = ref<InstanceType<typeof MapResultPanel> | null>(null)
 const shell = ref<InstanceType<typeof WorkbenchShell> | null>(null)
-const map = ref<InstanceType<typeof TerrainMap> | null>(null)
+const map = ref<InstanceType<typeof TerrainMapStage> | null>(null)
 const connection = ref<HTMLDetailsElement | null>(null)
 const user = useUserStore()
 const taskName = ref('地形核查')
@@ -189,13 +145,6 @@ const profile = computed<Profile>(() => tileSource.value === 'demcontour' ? 'rel
 const canSubmit = computed(() => profile.value === 'relief' || !!session.value)
 const retrying = ref<number | null>(null), saving = ref(false)
 const progress = ref(''), percent = ref(0), elapsed = ref(''), error = ref(''), saved = ref('')
-const grid = ref(true), heat = ref(true), path = ref(true), compare = ref(false)
-const opacity = ref(64), pathOpacity = ref(95), contourOpacity = ref(70)
-const contour = shallowRef<{ url: string; bounds: Bounds } | null>(null)
-const contourBusy = ref(false)
-const mode = ref<Surface>('continuous'), palette = ref<Palette>('field')
-const modes = [{ id: 'continuous', label: '连续热图' }, { id: 'raw', label: '原始分块' }, { id: 'lines', label: '等值线' },
-  { id: 'quality', label: '不确定性' }] as const
 const result = shallowRef<TerrainResult | null>(null)
 const selected = shallowRef<AnalyzedCell>()
 const status = computed(() => {
@@ -215,11 +164,9 @@ const valid = computed(() => cells.value.flatMap(c => c.score == null ? [] : [c.
 const average = computed(() => valid.value.length ? (valid.value.reduce((a,b) => a+b, 0) / valid.value.length).toFixed(1) : '—')
 const highest = computed(() => valid.value.length ? Math.max(...valid.value).toFixed(1) : '—')
 const route = computed(() => result.value ? routeCells(result.value) : [])
-const recent = ref<{ id: number; name: string; time: string }[]>([])
+const recent = ref<RecentAnalysis[]>([])
 const controller = new AbortController()
-let overlayRequest = 0
 watch([rows, cols], () => { start.value = 1 })
-watch(heat, on => { if (!on) compare.value = false })
 
 function settings() {
   shell.value?.showPanel()
@@ -246,37 +193,16 @@ function choose(cell: TerrainCell) {
   shell.value?.showPanel()
 }
 function reset() {
-  overlayRequest++
-  contourBusy.value = false
-  result.value = contour.value = null
+  result.value = null
   region.value = selected.value = undefined
-  mode.value = 'continuous'
-  expanded.value = compare.value = false
+  expanded.value = false
   error.value = saved.value = ''
   session.value = localStorage.getItem('terrainav_session_token') || ''
 }
-async function toggleContour() {
-  if (!bounds.value || contourBusy.value) return
-  if (contour.value) { contour.value = null; return }
-  const id = ++overlayRequest
-  error.value = ''
-  contourBusy.value = true
-  try {
-    const { data } = await axios.post(service + '/api/map_overlay', bounds.value,
-      { timeout: 90000, signal: controller.signal })
-    if (!data.success) throw new Error(data.error || '等高线获取失败')
-    if (overlayRequest === id) contour.value = { url: service + data.image_url, bounds: data.bounds }
-  } catch (e) { if (overlayRequest === id) error.value = failure(e) }
-  finally { if (overlayRequest === id) contourBusy.value = false }
-}
 async function refresh() {
   if (!user.user.id) return
-  try {
-    const { data } = await axios.get(service + '/api/history/recent', {
-      headers: accountHeaders(), params: { user_id: user.user.id, limit: 3 }, signal: controller.signal, timeout: 12000,
-    })
-    if (data.success) recent.value = data.histories
-  } catch { recent.value = [] }
+  try { recent.value = await recentAnalyses(user.user.id, controller.signal) }
+  catch { recent.value = [] }
 }
 
 async function submit() {
@@ -299,9 +225,6 @@ async function submit() {
     elapsed.value = ((performance.now() - before) / 1000).toFixed(1)
     result.value = data
     selected.value = data.cells[(data.patrol_points[0]?.cell_id ?? start.value) - 1]
-    heat.value = true
-    path.value = !!data.path_coords?.length
-    if (!data.evidence.counts.success) mode.value = 'quality'
     await nextTick()
     overview()
     void persist(data)
@@ -339,8 +262,6 @@ async function retry(cell: AnalyzedCell) {
     if (result.value !== previous) return
     result.value = data
     selected.value = data.cells[(selected.value?.id ?? cell.id) - 1]
-    if (!previous.path_coords?.length && data.path_coords?.length) path.value = true
-    if (!data.path_coords?.length) path.value = false
     void persist(data)
   } catch (e) { error.value = failure(e) }
   finally { retrying.value = null }
@@ -362,8 +283,6 @@ onMounted(async () => {
     start.value = data.start_point[0] * data.cols + data.start_point[1] + 1
     result.value = data
     selected.value = data.cells[(data.patrol_points[0]?.cell_id ?? start.value) - 1]
-    path.value = !!data.path_coords?.length
-    if (!data.evidence.counts.success) mode.value = 'quality'
     saved.value = '只读历史 v' + data.revision
     await nextTick()
     overview()
@@ -373,16 +292,8 @@ onMounted(async () => {
 onBeforeUnmount(() => controller.abort())
 </script>
 
-
 <style scoped>
-.quality-legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.quality-legend i { width: 10px; height: 10px; border-radius: 2px; }
-@media (max-width: 1170px) and (min-width: 986px) {
-  .tn-tools { left: 50%; }
-  .tn-tools button { padding-inline: 6px; }
-}
 @media (max-width: 580px) {
   .path-status { display: none; }
-  .tn-tools button { padding-inline: 5px; }
 }
 </style>

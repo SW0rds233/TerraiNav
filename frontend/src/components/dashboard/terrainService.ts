@@ -80,3 +80,18 @@ export async function readReport(id: string, signal: AbortSignal) {
   verifyEvidence(result, profile, result.revision)
   return { result, region, name: String(data.name) }
 }
+
+export async function loadContour(bounds: Viewport, signal: AbortSignal) {
+  const { data } = await axios.post(service + '/api/map_overlay', bounds, { signal, timeout: 90000 })
+  if (!data.success) throw new Error(data.error || '等高线获取失败')
+  return { url: service + data.image_url, bounds: data.bounds }
+}
+
+export type RecentAnalysis = { id: number; name: string; time: string }
+
+export async function recentAnalyses(userId: number, signal: AbortSignal): Promise<RecentAnalysis[]> {
+  const { data } = await axios.get(service + '/api/history/recent', {
+    headers: accountHeaders(), params: { user_id: userId, limit: 3 }, signal, timeout: 12000,
+  })
+  return data.success ? data.histories : []
+}
