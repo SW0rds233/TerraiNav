@@ -2,15 +2,15 @@
 
 [结构总览](README.md) · [后端对应行为](backend.md) · [产品计划](../../TerraiNav-全面升级计划.md)
 
-## 1. 本次小范围试拆
+## 1. C.1 前已拆出的模块
 
 以 C 轮提交为起点，保留 [DashboardView](../../frontend/src/views/DashboardView.vue) 的工作台缓存、[路由入口](../../frontend/src/router/index.ts)、[WorkbenchShell](../../frontend/src/components/dashboard/WorkbenchShell.vue)、原 Logo 和现有样式。此次未实现人工复核功能。
 
 | 页面 | C 轮 → 本次行数 | 留在页面的工作 | 抽出的模块 |
 |---|---:|---|---|
-| [MapAnalysis.vue](../../frontend/src/components/dashboard/MapAnalysis.vue) | 388 → 299 | 选区、任务、选中格、面板和历史回看 | [TerrainMapStage.vue](../../frontend/src/features/terrain/TerrainMapStage.vue) 组合地图、工具和图例，[useTerrainLayers.ts](../../frontend/src/features/terrain/useTerrainLayers.ts) 管图层状态与等高线请求 |
-| [InspectionWorkspace.vue](../../frontend/src/components/dashboard/InspectionWorkspace.vue) | 552 → 509 | 设施和格号映射、到期判断、地图交互、保存与回填 | [InspectionStrategyPanel.vue](../../frontend/src/features/inspection/InspectionStrategyPanel.vue) 展示参数和对比，[useInspectionPlans.ts](../../frontend/src/features/inspection/useInspectionPlans.ts) 计算当前方案、访问顺序、顺延和路线 |
-| [terrainService.ts](../../frontend/src/components/dashboard/terrainService.ts) | 82 → 97 | 地形请求、版本和配准校验 | 接收从页面移出的等高线与最近历史请求，避免页面直接组装 HTTP 调用 |
+| [MapAnalysis.vue](../../frontend/src/components/dashboard/MapAnalysis.vue) | 388 → 151 | 页面装配、选中格与地图联动 | [TerrainMapStage.vue](../../frontend/src/features/terrain/TerrainMapStage.vue) 和 [useTerrainLayers.ts](../../frontend/src/features/terrain/useTerrainLayers.ts) 管图层，[TerrainSetupPanel.vue](../../frontend/src/features/terrain/TerrainSetupPanel.vue) 管选区与模型连接，[useTerrainTask.ts](../../frontend/src/features/terrain/useTerrainTask.ts) 管等待、重试、归档与只读恢复 |
+| [InspectionWorkspace.vue](../../frontend/src/components/dashboard/InspectionWorkspace.vue) | 552 → 233 | 地图、列表、焦点、保存跳转与重划确认 | [useInspectionRun.ts](../../frontend/src/features/inspection/useInspectionRun.ts) 管任务和回填，[useFacilitySelection.ts](../../frontend/src/features/inspection/useFacilitySelection.ts) 管设施与选择工具，[PointDetails.vue](../../frontend/src/features/inspection/PointDetails.vue) 管详情，[useInspectionPlans.ts](../../frontend/src/features/inspection/useInspectionPlans.ts) 与 [InspectionStrategyPanel.vue](../../frontend/src/features/inspection/InspectionStrategyPanel.vue) 管策略 |
+| [terrainService.ts](../../frontend/src/components/dashboard/terrainService.ts) | 82 → 89 | 地形请求、版本和配准校验 | [共享 HTTP](../../frontend/src/shared/http/client.ts) 管服务地址和凭据，[useReportMedia.ts](../../frontend/src/shared/http/useReportMedia.ts) 按需取图、复用并释放本地图片地址 |
 
 **图层接口。** 页面传入固定选区、当前视野、格子、起点和结果，接收视野、选格与错误事件。地图内部管理透明度、对照、模式和路径开关。父页只在需要时请求回到全局、聚焦单格或显示路线。没有可评分格时自动打开不确定性图。同一快照的新版本保留用户手动隐藏的路线。重新选区或卸载时取消等高线请求，晚到响应不能覆盖新结果。
 
@@ -20,12 +20,10 @@
 
 | 优先位置 | 建议拆出 | 单独调试时给什么输入 | 必须能观察到什么 |
 |---|---|---|---|
-| C.1 前的地形页 | `TerrainSetupPanel.vue`、`useTerrainTask.ts` | 固定边界、非方形网格、成功或失败的任务替身 | 选区冻结、进度、取消、重试、归档失败可恢复。迟到结果不替换当前快照 |
 | [MapResultPanel.vue](../../frontend/src/components/dashboard/MapResultPanel.vue) | `EvidenceList.vue`、`CellQueue.vue` | 0 分、缺图、混合缺项、已评分与只读报告 | 分项来源、评分贡献和可用动作互相一致。补查、清单与复核选中同一格 |
 | C.1 的新模块 | `features/review/ReviewPanel.vue`、`FieldEditor.vue`、`ReviewDiff.vue`、`useReviewDraft.ts` | 同一基准版本的原始事实、人工意见及预览响应 | 保存草稿不改变已采用分数。只在用户确认后替换版本。冲突可定位到具体字段 |
 | C+ 的地图 | `RegionAnnotation.vue`、`useRefinement.ts` | 父格处于边缘、子格局部缺图、跨格多边形 | 重划后标注仍指向原地理范围。单纯缩放不请求判读 |
-| 仍有 509 行的巡查页 | 先拆 `useInspectionRun.ts` 负责读取、复制和保存，再拆 `useFacilitySelection.ts` 和 `PointDetails.vue` | v1 旧任务、同格双设施、重划范围、回填冲突 | 格号与 F 编号保持分离。草稿和已保存记录互不覆盖。关闭抽屉后焦点回到所选点 |
-| [History.vue](../../frontend/src/components/dashboard/History.vue) · 548 行 | `InspectionRunList.vue`、`TerrainReportList.vue`、`ReportOverlay.vue` | 两类历史各自为空、加载失败、无原图和旧报告 | 一类失败不影响另一类。保留旧版下载、删除、回看与复制入口 |
+| [History.vue](../../frontend/src/components/dashboard/History.vue) | `InspectionRunList.vue`、`TerrainReportList.vue`、`ReportOverlay.vue` | 两类历史各自为空、加载失败、无原图和旧报告 | 一类失败不影响另一类。保留旧版下载、删除、回看与复制入口 |
 | [workbench.css](../../frontend/src/components/dashboard/workbench.css) · 418 行 | 保留颜色、外壳和响应式规则，分离业务专属图例、抽屉和列表 | 桌面低高度、窄屏抽屉、展开摘要 | 顶栏和地图固定，右栏独立滚动，折叠摘要 48px。迁移样式时再做针对性视觉检查 |
 
 **拆分判断。** 当一个 Vue 文件同时决定请求顺序、业务取舍和 DOM 行为时，优先把能用样例数据单独验证的逻辑抽出。页面承担模块组合与导航。表单管理输入，组合函数管理状态变化，纯函数负责可重算结果。单个页面接近 300 行时建议复查职责，行数只作提示，不为达标增加透传文件。
@@ -34,12 +32,18 @@
 
 ## 3. 还要理顺的公共依赖
 
-- **账户与请求。** [main.ts](../../frontend/src/main.ts#L76) 和 [router/index.ts](../../frontend/src/router/index.ts#L72) 都有鉴权导航逻辑，分别依赖 Pinia 与浏览器存储。先统一恢复时机和过期处理，再将 `accountHeaders` 从地形模块移到共享 HTTP 模块。仅需要模型时携带模型会话。
+- **账户与请求。** [main.ts](../../frontend/src/main.ts#L76) 和 [router/index.ts](../../frontend/src/router/index.ts#L72) 都有鉴权导航逻辑，分别依赖 Pinia 与浏览器存储。共享 HTTP 已集中账户请求头。后续需统一身份恢复和过期处理。正式报告图片按服务端相对路径取回，不向第三方图片地址发送账户凭据。
 - **模型设置。** [Settings.vue](../../frontend/src/components/dashboard/Settings.vue#L243) 调用 [userStore](../../frontend/src/stores/userStore.ts#L149) 持久保存配置，[MapControls.vue](../../frontend/src/components/dashboard/MapControls.vue) 则交换模型会话。应统一为可见的连接状态，停止在持久配置中保存明文密钥，兼容旧配置并明确何时需要重新连接。
 - **地图和类型。** [terrainGrid.ts](../../frontend/src/components/dashboard/terrainGrid.ts) 同时声明证据、生成格子、插值和校验。先把 Position、Bounds、投影与格号放入 shared/geo，再将地形证据校验保留在 terrain。地形格与巡查格都叫 missing，但会阻止的操作不同，不能通过共享一个布尔值决定全部动作。
 - **旧代码。** 静态搜索只看到 [dashboardStore.ts](../../frontend/src/stores/dashboardStore.ts) 定义 `useDashboardStore`，未发现工作台在使用它。另有空的 TaskList、UploadPanel、ResultsPanel 等文件。先核实路由和外部依赖，再单独清理。帮助、教程、登录等长文件按各自需求处理，避免扩大本次改动范围。
 
-## 4. 最小调试路径和本次结果
+## 4. C.1 前置整理的检查
+
+[地形任务用例](../../frontend/tests/terrainTask.test.mjs)覆盖停止等待后的旧响应、原版重新归档、历史起点与只读状态。停止等待会终止浏览器请求，服务器仍可能继续计算。[重划预览](../../frontend/src/features/inspection/regrid.ts)按坐标计算保留项，[重划用例](../../frontend/tests/regrid.test.mjs)分别检查同格两设施、到期项、起点和旧格号。[文件读取用例](../../frontend/tests/reportPaths.test.mjs)覆盖路径限制和过期请求。[本次检查清单](../pre-c1/README.md)单列了未覆盖的浏览器行为。
+
+## 5. 保留的初次试拆记录
+
+以下结果对应初次拆出图层和巡查策略时的状态。
 
 从仓库根目录运行新增的[模块用例](../../frontend/tests/workbenchModules.test.mjs)。使用现有 Node 24、Vue 和项目依赖，不需要启动 Flask、浏览器或外部地图。
 
@@ -56,4 +60,4 @@ node --test frontend/tests/workbenchModules.test.mjs
 | 独立视图检查 | 使用 Vue 编译器和服务端渲染临时加载两个视图，替换地图依赖。可编辑与只读策略控件、选区和两类图例符合预期。此检查未覆盖真实浏览器交互 |
 | 构建 | vue-tsc 与 Vite 生产构建通过。现有环境文件的 NODE_ENV 提示仍在，构建配置未调整 |
 
-本次未运行全量或端到端测试，没有重拍工作台截图。后续若改动投影、插值、距离或预算算法，分别追加 [terrainGrid.test.mjs](../../frontend/tests/terrainGrid.test.mjs) 或 [inspectionPlan.test.mjs](../../frontend/tests/inspectionPlan.test.mjs)。只有触及真实地图事件、页面几何或样式时，再安排相应的浏览器验收。
+初次试拆未运行全量或端到端测试，没有重拍工作台截图。后续若改动投影、插值、距离或预算算法，分别追加 [terrainGrid.test.mjs](../../frontend/tests/terrainGrid.test.mjs) 或 [inspectionPlan.test.mjs](../../frontend/tests/inspectionPlan.test.mjs)。只有触及真实地图事件、页面几何或样式时，再安排相应的浏览器验收。
