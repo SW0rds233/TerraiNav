@@ -4,11 +4,15 @@ import { requestError, runs } from '@/components/dashboard/inspectionHistory'
 import { useInspectionDay, type PointResult } from '@/components/dashboard/inspectionResults'
 import { facilityStop, locateFacilities, type Facility, type Bounds, type Snapshot } from '@/components/dashboard/facilities'
 import type { Cell } from '@/components/dashboard/inspectionPlan'
+import type { Brief } from '../handoff/types'
+import { useTransfer } from '../handoff/useTransfer'
 import { useInspectionPlans } from './useInspectionPlans'
 import { previewRegrid } from './regrid'
 import { fetchInspectionSnapshot, loadInspectionRun, type PointInfo, type SavedRun } from './inspectionRequests'
 
-export function useInspectionRun(runId: string, locked: boolean) {
+export function useInspectionRun(runId: string, locked: boolean, handoffId = '') {
+  const transfer = useTransfer(locked)
+  const { brief, required, removalError } = transfer
   const controller = new AbortController()
   onScopeDispose(() => controller.abort())
   const taskName = ref('双任务巡查')
@@ -65,15 +69,33 @@ export function useInspectionRun(runId: string, locked: boolean) {
   const classificationFailures = computed(() => available.value.filter(c => c.classification_status === 'failed').length)
 
   async function restore() {
-    if (!runId) return
+    if (!runId && !handoffId) return
     busy.value = true
     try {
+      if (handoffId && !runId) {
+        const draft = await transfer.loadTransfer(handoffId, controller.signal)
+        if (controller.signal.aborted) return
+        brief.value = draft.brief
+        if (!draft.snapshot) throw new Error('归档原图无法核验。已保留清单，请返回来源检查图片。')
+        taskName.value = draft.brief.name.slice(0, 190) + ' · 现场核查'
+        rows.value = draft.snapshot.rows
+        cols.value = draft.snapshot.cols
+        facilities.value = draft.facilities
+        data.value = draft.snapshot
+        start.value = draft.start
+        pointInfo.value = draft.pointInfo
+        ids.value = draft.ids
+        strategy.routine = true
+        feedback.value = '已按原图和 F 编号带入，尚未保存任务。必查独立于到期复查。'
+        return
+      }
       const { record: r, results: savedResults, facilities: registry } =
         await loadInspectionRun(runId, locked, controller.signal)
       const locations = locateFacilities(registry, r.snapshot)
       if (r.version === 2 && r.points.some(id => !locations.has(id))) {
         throw new Error('无法定位任务中的设施，原记录仍保留。')
       }
+      brief.value = r.handoff
       version.value = r.version
       facilities.value = registry
       rows.value = r.snapshot.rows
@@ -106,7 +128,8 @@ export function useInspectionRun(runId: string, locked: boolean) {
     if (!data.value || !start.value || busy.value || locked || !validParams.value || !ids.value.length) return
     busy.value = true
     error.value = ''
-    const record: SavedRun = { version: version.value, name: taskName.value, snapshot: data.value,
+    const record: Omit<SavedRun,'handoff'> & { handoff?: Pick<Brief,'id' | 'released'> } = {
+      handoff: transfer.reference.value, version: version.value, name: taskName.value, snapshot: data.value,
       facilities: version.value === 2 ? ids.value.map(id => located.value.get(id)!.facility) : undefined,
       start: start.value.id, points: ids.value, due: due.value, speed: strategy.speed,
       budget: strategy.budget, reviewOrder: strategy.order,
@@ -136,6 +159,8 @@ export function useInspectionRun(runId: string, locked: boolean) {
       const changes = previewRegrid({
         version: version.value, points: ids.value, due: due.value, start: start.value,
       }, registry, next)
+      const blocked = removalError(changes.removed)
+      if (blocked) { error.value = blocked; return }
       if (changes.removed.length || changes.lostStart) {
         const labels = changes.removed.map(id => (version.value === 2 ? 'F-' : '格 ') + id + ' ' + pointLabel(id))
         if (changes.lostStart) labels.push('当前起点')
@@ -162,5 +187,6 @@ export function useInspectionRun(runId: string, locked: boolean) {
     resultError, reviewPoints, saveResult, pointInfo, pointLabel, available, strategy, validParams, comparisons,
     current, reviewLabel, visits, deferred, routes, selectOrder, selectedCells, dueCells, displayIds,
     capturedClassification, classificationFailures, restore, save, capture,
+    brief, required, removalError, release: transfer.release, relock: transfer.relock,
   }
 }

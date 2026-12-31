@@ -31,6 +31,10 @@ def _summary(observations, notes):
                 pending=sorted(pending))
 
 
+def adopted_result(source, record):
+    return layers.decorate(_effective(source, record), record.review.get("spatial"), record.review.get("leaf_plan"))
+
+
 def view(db, files, owner, branch, revision=None):
     record = read_revision(db, owner, branch, revision)
     source = source_report(db, owner, record.history_id)
@@ -38,8 +42,7 @@ def view(db, files, owner, branch, revision=None):
     head = db.get(EvidenceBranch, branch, populate_existing=True).head_revision
     return dict(branch_id=branch, history_id=record.history_id, source_revision=record.source_revision,
                 revision=record.revision, parent_revision=record.parent_revision, created_at=record.created_at,
-                head=head, result=layers.decorate(_effective(source, record), record.review.get("spatial"),
-                                                  record.review.get("leaf_plan")),
+                head=head, result=adopted_result(source, record),
                 image_available=_material(files, db, owner, source),
                 edits=record.review.get("edits", []), notes=notes, undo_revision=record.review.get("undo_revision"),
                 summary=_summary(record.observations, notes), draft=load_draft(db, branch) if head == record.revision else None)

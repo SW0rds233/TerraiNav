@@ -50,6 +50,7 @@ export function useFacilitySelection(run: ReturnType<typeof useInspectionRun>,
     focusHeading()
   }
   function removePoint(id: number) {
+    if (locked || busy.value || run.removalError([id])) return
     ids.value = ids.value.filter(point => point !== id)
     due.value = due.value.filter(point => point !== id)
     delete pointInfo.value[id]

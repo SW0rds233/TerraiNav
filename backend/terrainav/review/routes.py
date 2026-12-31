@@ -4,6 +4,7 @@ from flask import Blueprint, g, jsonify, request
 from inspection_history import account
 from terrainav.storage.versions import fork_report, read_revision, RevisionConflict
 from terrainav.detail.routes import register as register_detail
+from terrainav.handoff.routes import register as register_handoff
 from .repository import list_branches, save_draft
 from .rejudge import prepare, execute
 from .service import apply, proposal, view
@@ -35,6 +36,9 @@ def review_routes(session, files, analyzer, fetch_tile, fetch_dem):
 
     @bp.before_request
     def authenticate():
+        # Browsers negotiate allowed headers without sending the account token.
+        if request.method == "OPTIONS":
+            return None
         with session() as db:
             g.reviewer = account(db)
         if not g.reviewer:
@@ -93,4 +97,5 @@ def review_routes(session, files, analyzer, fetch_tile, fetch_dem):
         return jsonify(success=True, items=items, base_revision=plan["base_revision"])
 
     register_detail(bp, _body, session, files, analyzer, fetch_tile, fetch_dem)
+    register_handoff(bp, _body, session, files)
     return bp

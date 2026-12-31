@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { accountHeaders, service } from '@/shared/http/client'
 import { runs } from '@/components/dashboard/inspectionHistory'
+import type { Brief } from '../handoff/types'
 import type { PointResult } from '@/components/dashboard/inspectionResults'
 import type { Bounds, Facility, Snapshot } from '@/components/dashboard/facilities'
 import type { ReviewOrder } from '@/components/dashboard/inspectionPlan'
@@ -9,6 +10,7 @@ export interface PointInfo { name: string; items: string }
 export interface SavedRun {
   version: 1 | 2; name: string; snapshot: Snapshot; start: number; points: number[]
   facilities?: Facility[]
+  handoff?: Brief
   due: number[]; speed: number; budget: number; classified: boolean
   pointInfo?: Record<number, PointInfo>
   reviewOrder?: ReviewOrder

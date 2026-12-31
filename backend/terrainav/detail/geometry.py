@@ -117,6 +117,21 @@ def overlaps(cells, polygons):
     return matches
 
 
+def contains_point(part, point):
+    """Match the straight projected edges used to clip and display an accepted region."""
+    x, y = _xy(point)
+    ring = [_xy(p) for p in part]
+    inside = False
+    for i, (u, v) in enumerate(ring):
+        a, b = ring[i-1]
+        if (min(a, u)-EPS <= x <= max(a, u)+EPS and min(b, v)-EPS <= y <= max(b, v)+EPS
+                and abs(_turn((a, b), (u, v), (x, y))) <= EPS * math.hypot(u-a, v-b)):
+            return True
+        if (b > y) != (v > y) and x < a + (u-a)*(y-b)/(v-b):
+            inside = not inside
+    return inside
+
+
 def fragments(matches):
     return [[_xy(point) for point in part] for m in matches for part in m["parts"]]
 

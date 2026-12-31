@@ -76,8 +76,8 @@
 .detail-sketch .sketch-bar button { min-height: 28px; }
 .tn-map .region-hint { pointer-events: none; color: var(--mint); }
 .tn-badge.detail span { background: #0a363a; color: #77ebdc; }
-@media (max-height: 650px) {
-  .terrain-desk .tn-rail :is(a,button) { min-height: min(48px, calc((100dvh - 138px) / 9)); gap: 1px; }
+@media (max-height: 710px) {
+  .terrain-desk .tn-rail :is(a,button) { min-height: min(50px, calc((100dvh - 142px) / 10)); gap: 1px; }
 }
 @media (max-width: 760px) {
   .detail-sketch .sketch-bar { width: max-content; max-width: 95%; flex-wrap: wrap; justify-content: center; gap: 6px; }

@@ -13,6 +13,7 @@ from sqlalchemy import and_
 from sqlalchemy.exc import IntegrityError
 
 from database import get_db
+from terrainav.handoff.records import attach as attach_handoff
 from models import Facility, InspectionRun, LoginSession, InspectionResult, RunFacility
 
 history = Blueprint("inspection_history", __name__, url_prefix="/api/inspection_runs")
@@ -151,6 +152,13 @@ def collection():
             record = body["record"]
             validate(record)
             occupied = saved_facility_cells(db, owner, record)
+            if "handoff" in record:
+                try:
+                    attach_handoff(db, owner, record)
+                except LookupError:
+                    return jsonify(error="找不到这份选点清单"), 404
+                except ValueError as exc:
+                    return jsonify(error=str(exc)), 400
             packed = gzip.compress(json.dumps(record, separators=(",", ":"), sort_keys=True,
                                               allow_nan=False).encode(), compresslevel=1, mtime=0)
         except (IndexError, KeyError, TypeError, ValueError, AttributeError, OverflowError):

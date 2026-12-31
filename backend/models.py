@@ -7,7 +7,7 @@
 - datetime.utcnow → datetime.now(timezone.utc)，修复 Python 3.12+ 弃用警告
 """
 
-from sqlalchemy import Column, Integer, String, Date, DateTime, ForeignKey, Text, LargeBinary, Double, UniqueConstraint
+from sqlalchemy import Column, Integer, BigInteger, String, Date, DateTime, ForeignKey, Text, LargeBinary, Double, UniqueConstraint
 from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
@@ -178,6 +178,19 @@ class DetailStudy(Base):
     payload = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=False)
     raster = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"))
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
+class InspectionHandoff(Base):
+    """Immutable candidate decisions. The private report supplies the original snapshot."""
+    __tablename__ = "inspection_handoffs"
+    id = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    history_id = Column(Integer, ForeignKey("terrain_reports.history_id", ondelete="RESTRICT"),
+                        index=True, nullable=False)
+    source_key = Column(String(64), index=True, nullable=False)
+    last_selected_ns = Column(BigInteger, nullable=False)
+    payload = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=False)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
 
 
 class History(Base):

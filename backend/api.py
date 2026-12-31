@@ -43,7 +43,7 @@ from inspection_history import account, history as inspection_history, issue_ses
 
 # 导入数据库模块
 from database import get_db, init_db, UserManager, HistoryManager
-from models import EvidenceBranch
+from models import EvidenceBranch, InspectionHandoff
 from terrainav.storage.assets import ReportFiles, references
 from terrainav.storage.reports import archive_report, read_report
 from terrainav.review.routes import review_routes
@@ -130,7 +130,7 @@ def session_analyzer(owner):
     with _analyzers_lock:
         analyzer = _analyzers.get(request.headers.get("X-Session-Token"))
     bound_owner = getattr(analyzer, "account_id", None)
-    return analyzer if bound_owner is None or bound_owner == owner else None
+    return analyzer if bound_owner == owner else None
 
 
 app.register_blueprint(review_routes(lambda: get_db(), lambda: ReportFiles(UPLOAD_FOLDER, OUTPUT_FOLDER),
@@ -1180,6 +1180,8 @@ def delete_history(history_id):
     """删除历史记录"""
     try:
         with get_db() as db:
+            if db.query(InspectionHandoff.id).filter_by(history_id=history_id).first():
+                return jsonify(success=False, error="已有巡查选点清单引用此报告，不能删除原始记录"), 409
             if db.query(EvidenceBranch.id).filter_by(history_id=history_id).first():
                 return jsonify(success=False, error="已有证据副本引用此报告，不能删除原始记录"), 409
         success = HistoryManager.delete_history(history_id)
@@ -1260,7 +1262,10 @@ def inspection_snapshot():
         return jsonify(error="需要地图边界及网格尺寸"), 400
     classify = None
     if data.get("classify"):
-        analyzer = session_analyzer(logged_in_user())
+        owner = logged_in_user()
+        if request.headers.get("Authorization") and not owner:
+            return jsonify(error="请重新登录后启用地表识别"), 401
+        analyzer = session_analyzer(owner)
         if not analyzer:
             return jsonify(error="请先在模型配置中测试连接，再启用地表识别"), 400
         classify = analyzer.classify_land_cover

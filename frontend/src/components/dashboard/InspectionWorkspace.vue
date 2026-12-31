@@ -14,7 +14,7 @@
       </button>
     </template>
     <template #rail>
-      <button v-if="!locked" :aria-pressed="configuring" @click="configure"><DeskIcon name="area" />选区</button>
+      <button v-if="!locked" :disabled="!!handoffId && !data" :aria-pressed="configuring" @click="configure"><DeskIcon name="area" />选区</button>
       <button v-if="version === 2" :disabled="!data || busy" :aria-pressed="!!picker" @click="showLibrary">
         <DeskIcon name="pin" />设施库
       </button>
@@ -25,7 +25,7 @@
       <InspectionMap ref="selector" :snapshot="data" :viewport="pendingBounds ?? bounds" :rows="rows" :cols="cols"
         :grid="grid" :imagery="imagery" :start="start?.id ?? null" :active="activePoint" :legacy="version === 1"
         :selected-cells="selectedCells" :due-cells="dueCells" :facilities="visibleFacilities"
-        :selected="ids" :due="reviewPoints" :visits="visits" :deferred="deferred" :routes="routes"
+        :selected="ids" :required="required" :due="reviewPoints" :visits="visits" :deferred="deferred" :routes="routes"
         @bounds="bounds = $event" @cell="select" @facility="selectMarker" />
       <div v-if="data && !locked" class="tn-float tn-tools" role="group" aria-label="地图操作">
         <button v-for="mode in mapTools" :key="mode.value" :aria-pressed="tool === mode.value"
@@ -56,6 +56,7 @@
     <template #summary>
       <DeskIcon name="route" />
       <strong>{{ current?.review ? reviewLabel : '例行巡查' }}</strong>
+      <span class="tn-amber" v-if="required.length">必查 {{ required.length }}</span>
       <template v-if="current?.result && ids.length">
         <span>覆盖 {{ visits.length }}/{{ current.review ? reviewPoints.length : ids.length }}</span>
         <span>{{ current.result.minutes.toFixed(1) }} min</span>
@@ -76,11 +77,13 @@
         <button v-else-if="data && version === 2" @click="showLibrary">选区设施 {{ visibleFacilities.length }}</button>
       </div>
       <p v-if="data" class="tn-muted">{{ data.rows }} 行 × {{ data.cols }} 列 · 可用 {{ available.length }}/{{ data.cells.length }} 格 ·
-        {{ classificationFailures ? `地表识别失败 ${classificationFailures} 格，仍可巡查` : capturedClassification ? '地表识别' : '卫星影像' }}</p>
+        {{ data.terrainProfile ? (data.terrainProfile === 'relief' ? '归档高程图' : '归档影像') : classificationFailures ? `地表识别失败 ${classificationFailures} 格，仍可巡查` : capturedClassification ? '地表识别' : '卫星影像' }}</p>
     </header>
     <p v-if="error" class="tn-error" role="alert">{{ error }}</p>
     <div class="tn-scroll">
-      <form v-if="configuring" class="tn-section tn-stack" @submit.prevent="capture(false)">
+      <TransferItems v-if="brief" :brief="brief" :points="data ? ids : brief.points" :required="required" />
+      <p v-if="handoffId && !data && !busy" class="tn-section tn-muted">无法恢复对应快照，未自动替换为新选区。<router-link to="/dashboard/history">查看历史</router-link></p>
+      <form v-else-if="configuring && (!handoffId || data)" class="tn-section tn-stack" @submit.prevent="capture(false)">
         <p>调整地图视野后固定范围，后续缩放不会移动检查点。</p>
         <div class="tn-pair">
           <label>行<input type="number" v-model.number="rows" min="1" max="24" required :disabled="busy" /></label>
@@ -106,6 +109,7 @@
           <div class="tn-line"><strong>{{ start ? '起点 · 格 ' + start.id : '起点待选' }}</strong>
             <button @click="expanded = true">{{ strategy.speed }} km/h · {{ strategy.budget }} min</button>
           </div>
+          <p v-if="current?.review && required.length" class="tn-amber">到期复查仅按到期清单比较。切回例行巡查查看全部必查设施。</p>
           <p v-if="!locked" class="tn-muted">{{ toolHint }}</p>
           <p v-else class="tn-muted">查看检查点可回填结果。到期清单随复查日期更新。</p>
         </div>
@@ -116,7 +120,7 @@
               <span class="tn-order" :class="{ later: deferred.includes(id) }">{{ visits.includes(id) ? visits.indexOf(id) + 1 : deferred.includes(id) ? '延' : '·' }}</span>
               <span class="tn-identity">
                 <strong>{{ pointInfo[id]?.name || (version === 2 ? '设施 F-' + id : '检查点 ' + id) }}</strong>
-                <small>{{ version === 2 ? 'F-' + id + ' · ' : '' }}格 {{ gridOf(id) }} {{ results[id]?.status || '' }}</small>
+                <small><span v-if="required.includes(id)" class="tn-amber">必查 · </span>{{ version === 2 ? 'F-' + id + ' · ' : '' }}格 {{ gridOf(id) }} {{ results[id]?.status || '' }}</small>
               </span>
               <small :class="{ 'tn-amber': deferred.includes(id) }">{{ deferred.includes(id) ? '时限顺延' : reviewPoints.includes(id) ? '到期' : '例行' }}</small>
             </button>
@@ -132,7 +136,8 @@
           :cell-id="picker.cell" :position="picker.position" :readonly="locked" :busy="busy"
           :error="pickerError" @create="registerFacility" @add="addFacility" @view="openDetails"
           @close="picker = null" @show-all="showLibrary" />
-        <PointDetails ref="details" :active-point="activePoint" :active-info="activeInfo" :locked="locked"
+        <PointDetails ref="details" :brief="brief" :required="!!activePoint && required.includes(activePoint)" :points="ids"
+          @release="release" @relock="run.relock" :active-point="activePoint" :active-info="activeInfo" :locked="locked"
           :cell="activePoint ? gridOf(activePoint) : undefined" :version="version"
           :due="activePoint !== null && due.includes(activePoint)" :result="activePoint ? results[activePoint] : undefined"
           :saving-result="savingResult" :result-error="resultError" @close="closeDetails" @save="saveResult"
@@ -162,6 +167,7 @@ import InspectionMap from './InspectionMap.vue'
 import FacilityPicker from './FacilityPicker.vue'
 import InspectionStrategyPanel from '@/features/inspection/InspectionStrategyPanel.vue'
 import PointDetails from '@/features/inspection/PointDetails.vue'
+import TransferItems from '@/features/handoff/TransferItems.vue'
 import { useInspectionRun } from '@/features/inspection/useInspectionRun'
 import { useFacilitySelection } from '@/features/inspection/useFacilitySelection'
 
@@ -174,9 +180,10 @@ const grid = ref(true), imagery = ref(true)
 const selector = ref<InstanceType<typeof InspectionMap> | null>(null)
 const details = ref<InstanceType<typeof PointDetails> | null>(null)
 const pointList = ref<HTMLUListElement | null>(null)
-const run = useInspectionRun(runId, locked)
+const handoffId = runId ? '' : String(route.query.handoff || '')
+const run = useInspectionRun(runId, locked, handoffId)
 const {
-  taskName, pendingBounds, bounds, rows, cols, classify, busy, error, feedback, data, version, visibleFacilities,
+  brief, required, taskName, pendingBounds, bounds, rows, cols, classify, busy, error, feedback, data, version, visibleFacilities,
   gridOf, stopOf, start, ids, due, results, savingResult, resultError, reviewPoints, saveResult, pointInfo,
   pointLabel, available, strategy, validParams, comparisons, current, reviewLabel, visits, deferred, routes,
   selectOrder, selectedCells, dueCells, displayIds, capturedClassification, classificationFailures,
@@ -196,6 +203,10 @@ function inspect(id: number) {
   openDetails(id)
   selector.value?.focus(stopOf(id).center)
 }
+function release(id: number, note: string) {
+  try { run.release(id, note); error.value = '' }
+  catch (e) { error.value = (e as Error).message }
+}
 function closeDetails() {
   const id = activePoint.value
   activePoint.value = null
@@ -211,7 +222,8 @@ function handleEscape(event: KeyboardEvent) {
 onMounted(async () => {
   await run.restore()
   if (!data.value) return
-  tool.value = 'point'
+  configuring.value = false
+  tool.value = start.value ? 'point' : 'start'
   const focusPoint = Number(route.query.point)
   if (locked && ids.value.includes(focusPoint)) activePoint.value = focusPoint
   selector.value?.fit(data.value.bounds)

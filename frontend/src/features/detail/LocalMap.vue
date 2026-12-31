@@ -14,7 +14,7 @@ import { coverage } from './drawing'
 import { localWorkspace } from './localContext'
 import RegionSketch from './RegionSketch.vue'
 
-const props = defineProps<{ map: L.Map; result: TerrainResult; grid: boolean; preview: boolean }>()
+const props = defineProps<{ map: L.Map; result: TerrainResult; grid: boolean; preview: boolean; selecting: boolean }>()
 const emit = defineEmits<{ select: [id: number] }>()
 const local = localWorkspace()
 const zoom = ref(props.map.getZoom())
@@ -72,7 +72,7 @@ watchEffect(cleanup => {
     for (const child of layer.children) {
       const selected = local.active && local.parent === parent.id && local.child === child.id
       const choose = () => {
-        if (!local.mapSelect(parent.id, child.id)) emit('select', parent.id)
+        if (props.selecting || !local.mapSelect(parent.id, child.id)) emit('select', parent.id)
       }
       const score = child.score == null ? (child.facts ? '—' : '…') : String(child.score)
       const candidate = props.result.patrol_points.some(p => p.path === child.path)
@@ -88,7 +88,7 @@ watchEffect(cleanup => {
       }
     }
     if (width / layer.size < 43) {
-      const choose = () => { if (!local.mapSelect(parent.id, 1)) emit('select', parent.id) }
+      const choose = () => { if (props.selecting || !local.mapSelect(parent.id, 1)) emit('select', parent.id) }
       badge(group, parent.center, String(parent.id).padStart(2,'0') + ' · ' + layer.size + '×' + layer.size,
         draft ? 'due' : 'detail', choose)
     }

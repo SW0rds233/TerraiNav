@@ -101,7 +101,10 @@
   <footer v-show="!reviewing || tab !== 'detail'" class="tn-section tn-stack">
     <p class="tn-muted" role="status">候选 {{ keys.size }} 处 · {{ retrying ? '正在补查格 ' + code(retrying) : saved }}</p>
     <button v-if="archiveFailed" class="tn-outline" :disabled="saving || retrying !== null" @click="emit('archive')">重新保存本版</button>
-    <button class="tn-primary" @click="emit('route')"><DeskIcon name="route" />查看路线与导出</button>
+    <div class="tn-pair">
+      <button class="tn-outline" @click="emit('route')">路线与导出</button>
+      <button class="tn-primary" :disabled="!canReview" @click="emit('candidates')">审阅候选</button>
+    </div>
   </footer>
 </template>
 
@@ -111,11 +114,11 @@ import DeskIcon from './DeskIcon.vue'
 import { reviewQueue, retryActions, qualityTypes, type Retry, type AnalyzedCell, type Fact, type TerrainResult } from './terrainGrid'
 const props = defineProps<{
   original: string; result: TerrainResult; selected: AnalyzedCell; start: number; saved: string
-  reviewing: boolean; copyLabel: string; must: number[]; unresolved: number[]
+  canReview: boolean; reviewing: boolean; copyLabel: string; must: number[]; unresolved: number[]
   archived: boolean; archiveFailed: boolean; retrying: number | null; saving: boolean
 }>()
 const emit = defineEmits<{
-  select: [cell: AnalyzedCell]; focus: [cell: AnalyzedCell]; retry: [cell: AnalyzedCell, action: Retry]; home: []; route: []; archive: []; review: []
+  select: [cell: AnalyzedCell]; focus: [cell: AnalyzedCell]; retry: [cell: AnalyzedCell, action: Retry]; home: []; route: []; archive: []; review: []; candidates: []
 }>()
 const code = (id: number) => String(id).padStart(2, '0')
 const score = (cell: AnalyzedCell) => cell.score?.toFixed(1).replace(/\.0$/, '') ?? '—'

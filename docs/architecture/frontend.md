@@ -18,7 +18,7 @@
 
 ### C.1 复核工作台
 
-[MapAnalysis.vue](../../frontend/src/components/dashboard/MapAnalysis.vue) 现为 218 行，负责编排地图、当前格、只读来源与右栏插槽。历史和本次归档均使用服务端返回的历史编号。原报告、采用版及临时预览分开，切换版本不重新选区。
+[MapAnalysis.vue](../../frontend/src/components/dashboard/MapAnalysis.vue) 现为 258 行，负责编排地图、当前格、只读来源与右栏插槽。历史和本次归档均使用服务端返回的历史编号。原报告、采用版及临时预览分开，切换版本不重新选区。
 
 | 职责 | 当前文件 | 单独检查 |
 |---|---|---|
@@ -38,6 +38,12 @@
 | 圈选与排除 | [RegionSketch.vue](../../frontend/src/features/detail/RegionSketch.vue)、[RegionEditor.vue](../../frontend/src/features/detail/RegionEditor.vue)、[useRegion.ts](../../frontend/src/features/detail/useRegion.ts) | [区域用例](../../frontend/tests/regions.test.mjs)核对绘制方向、排除、过期响应 |
 | 采样和证据 | [RefineEditor.vue](../../frontend/src/features/detail/RefineEditor.vue)、[useRefinement.ts](../../frontend/src/features/detail/useRefinement.ts)、[ChildEvidence.vue](../../frontend/src/features/detail/ChildEvidence.vue) | [精查用例](../../frontend/tests/localAnalysis.test.mjs)核对预算、停止、范围、像素窗和子格中心 |
 | 地图与差异 | [LocalMap.vue](../../frontend/src/features/detail/LocalMap.vue)、[localSurface.ts](../../frontend/src/features/detail/localSurface.ts)、[LocalDiff.vue](../../frontend/src/features/detail/LocalDiff.vue) | [采样用例](../../frontend/tests/localSurface.test.mjs)检查边界、空值和粗细格过渡。[杭州报告](../round-c-plus/README.md)列出跨端核对及待验证的交互 |
+
+### D 轮候选与编排
+
+[候选面板和地图](../../frontend/src/features/handoff)从原报告或最新采用版读取事项。[useCandidates.ts](../../frontend/src/features/handoff/useCandidates.ts)管理加载、撤销和版本切换，[selection.ts](../../frontend/src/features/handoff/selection.ts)处理关联与必查状态。只在用户确认带入后跳转，网址使用清单编号。
+
+[useTransfer.ts](../../frontend/src/features/handoff/useTransfer.ts)负责恢复来源和事项，[transfer.ts](../../frontend/src/features/handoff/transfer.ts)按设施编号创建独立的 v2 草稿。[选点和草稿用例](../../frontend/tests/handoff.test.mjs)覆盖同格多设施与移出必查，[审阅控制用例](../../frontend/tests/candidateBoard.test.mjs)覆盖迟到响应和重复操作。体验路径和未测交互见[杭州 D 轮报告](../round-d/README.md)。
 
 ## 2. 下一步按职责迁移
 

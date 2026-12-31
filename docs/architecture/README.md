@@ -1,12 +1,12 @@
 # TerraiNav 代码结构与实施顺序
 
-2026-12-30 · 以已推送的 [C 轮 342cc66](https://github.com/SW0rds233/TerraiNav/commit/342cc660ae056acbcd508626cf873c3cf088f8a6) 为基线，对应[全面升级计划 v1.8](../../TerraiNav-全面升级计划.md)第 5 至 9 节。
+2026-12-30 · 以已推送的 [C 轮 342cc66](https://github.com/SW0rds233/TerraiNav/commit/342cc660ae056acbcd508626cf873c3cf088f8a6) 为基线，对应[全面升级计划 v1.9](../../TerraiNav-全面升级计划.md)第 5 至 9 节。
 
-**工程决策**　保留一个 Vue 应用、一个 Flask 应用和现有 SQLAlchemy 数据库。按地形分析、人工复核、设施巡查拆分模块。工作台共用地图坐标、任务身份和历史读取约定，分别保留各自的判断与路线规则。C.1 支持逐格修订与多格共用意见。C+ 增加区域圈选和子格采样。跨模式编排留待 D 轮。
+**工程决策**　保留一个 Vue 应用、一个 Flask 应用和现有 SQLAlchemy 数据库。按地形分析、人工复核、设施巡查拆分模块。工作台共用地图坐标、任务身份和历史读取约定，分别保留各自的判断与路线规则。C.1 支持逐格修订与多格共用意见。C+ 增加区域圈选和子格采样。D 轮把核查事项和已选设施带入独立的巡查草稿。
 
 [前端拆分、调试与验证](frontend.md) · [后端功能清单、问题证据与修复顺序](backend.md) · [C 轮杭州基线](../round-c/README.md)
 
-**本轮进展**　[前置整理](../pre-c1/README.md)已推送。第 3、4 步已确认并推送，见[杭州 C.1 复核验收](../round-c1/README.md)。第 5 步已获确认，详见[杭州 C+ 报告](../round-c-plus/README.md)。
+**本轮进展**　[前置整理](../pre-c1/README.md)已推送。第 3、4 步已确认并推送，见[杭州 C.1 复核验收](../round-c1/README.md)。第 5 步已推送，详见[杭州 C+ 报告](../round-c-plus/README.md)。第 6a 步已获确认，见[杭州 D 轮报告](../round-d/README.md)。
 
 ## 1. 当前实现如何运转
 
@@ -15,11 +15,12 @@
 | 地形初查 | [MapAnalysis.vue](../../frontend/src/components/dashboard/MapAnalysis.vue) → [terrainService.ts](../../frontend/src/components/dashboard/terrainService.ts) | Flask 固定范围、采图，按格判读或计算坡度，服务端打分、选点、求解并生成图片。确认归档后写入 History 与 TerrainReport | 分数是同一模板内的待核查顺序。连续热图只负责显示，选点读取原始格分 |
 | 人工复核 | [ReviewPanel.vue](../../frontend/src/features/review/ReviewPanel.vue) → [useReview.ts](../../frontend/src/features/review/useReview.ts) 与 [useRejudge.ts](../../frontend/src/features/review/useRejudge.ts) | [复核蓝图](../../backend/terrainav/review/routes.py)按账户派生副本、保存草稿和重判建议，确认后才追加修订 | 副本 v1 可能来自原报告 v2。人工补全保留初判拒判。必查单列，尚不进入巡查计划 |
 | 圈选与精查 | [LocalPanel.vue](../../frontend/src/features/detail/LocalPanel.vue) → [useLocal.ts](../../frontend/src/features/detail/useLocal.ts) | [局部操作](../../backend/terrainav/detail)计算地理交叠，按确认范围采图和判读。复核版本保存采用层级 | 区域意见只作用于保留的相交部分。父子格不重复统计，保留原始父格和子格路径 |
+| 候选审阅与带入 | [候选审阅](../../frontend/src/features/handoff/CandidatePanel.vue) → [巡查草稿](../../frontend/src/features/handoff/transfer.ts) | [带入清单](../../backend/terrainav/handoff)按证据版本、本人设施和实际范围核对关联，保存选择与理由 | 事项与设施分别编号。同一设施只访问一次，未定位的必查单列，原报告保留 |
 | 设施巡查 | [InspectionWorkspace.vue](../../frontend/src/components/dashboard/InspectionWorkspace.vue) → [inspectionPlan.ts](../../frontend/src/components/dashboard/inspectionPlan.ts) | 后端给快照与设施库，浏览器按米、速度和时限对比录入顺序与就近策略，后端保存任务输入和回填 | v1 的点号为格号，v2 的点号为设施 ID。两处设施可以同格。起点仍取格心 |
 | 记录与复查 | [History.vue](../../frontend/src/components/dashboard/History.vue) → 地形报告或巡查任务 | 地形报告读取给定版本，巡查任务按参数重算并叠加后续回填与预约 | 当时的计划、今天到期清单、最新判读应分开看。当前巡查回看未冻结求解后的完整行程 |
 | 旧版上传 | [api.py](../../backend/api.py) 的上传接口和 [main.py](../../backend/main.py) 的命令行入口 | [agent.py](../../backend/agent.py) 与 [assess.py](../../backend/assess.py) 保留旧地形字段及 FAHP 评分 | C 轮正式地图使用 [terrain_evidence.py](../../backend/terrain_evidence.py)，两类分数不能混排 |
 
-地形模式中，ACO 用网格行列距离给候选点排访问顺序。巡查模式以经纬度计算米数，假设每处停留 1 分钟并预留返程。D 轮应传递已确认的位置、证据引用和事项，E 轮再按明确的速度、停留和预算求解。禁止把格距直接当作实际行程，也不能用低地形分取消到期工单。
+地形模式中，ACO 用网格行列距离给候选点排访问顺序。巡查模式以经纬度计算米数，假设每处停留 1 分钟并预留返程。D 轮传递已确认的位置、证据引用和事项，E 轮再按明确的速度、停留和预算求解。禁止把格距直接当作实际行程，也不能用低地形分取消到期工单。
 
 ## 2. 建议的目标目录
 
@@ -40,6 +41,7 @@ TerraiNav/
 │  │     ├─ terrain/                           选区、任务、证据、热图、补查
 │  │     ├─ review/                            复核草稿、重判、冲突、版本差异
 │  │     ├─ detail/                            区域圈选、精查控制、子格证据、热图采样
+│  │     ├─ handoff/                           审阅候选、设施选择、事项与草稿恢复
 │  │     ├─ inspection/                        巡查点、路线对比、回填、回放
 │  │     ├─ facilities/                        设施库及按坐标重新定位
 │  │     └─ history/                           历史列表和跳转，复用所属业务的读取接口
@@ -53,6 +55,7 @@ TerraiNav/
 │  │  ├─ terrain/                              地图任务、证据、评分、候选和报告
 │  │  ├─ review/                               人工判据、预览、采纳与撤销
 │  │  ├─ detail/                               区域交叠、局部采样、暂停续查、合并与选点
+│  │  ├─ handoff/                              空间匹配、决定校验、清单存取与接口
 │  │  ├─ inspection/                           设施、任务、预约、结果和回放
 │  │  ├─ planning/                             格距排序与限时巡查分别实现
 │  │  ├─ rendering/                            热图、路线、等高线及导出
@@ -85,7 +88,7 @@ C.1 已固定[四类小样例](../../contracts/hangzhou-review.json)。用杭州
 
 ## 4. 推荐的工作拆分
 
-每行可单独评审或回退。表中次序是工程建议，分轮验收遵循 v1.8。C+ 已获确认。
+每行可单独评审或回退。表中次序是工程建议，分轮验收遵循 v1.9。C+ 已推送，D 已确认。
 
 | 顺序 | 要完成的工作 | 完成依据 |
 |---|---|---|
@@ -95,7 +98,8 @@ C.1 已固定[四类小样例](../../contracts/hangzhou-review.json)。用杭州
 | 3 · C.1 已实现 | 单格结构化事实 → 无模型预览 → 确认采纳 → 版本回看与撤销 | 格 08 达到 50 分、格 01 降到 30 分、格 02 维持 0 分。取消、重复操作和冲突不会改变其他格 |
 | 4 · C.1 已实现 | 多格共用意见、定向重判、锁定项、模型分歧、部分失败与逐项采纳 | 请求重判前列出发送材料和调用数。格 04 的人工锁定不会被覆盖。C.1 杭州报告已获确认 |
 | 5 · C+ 已确认 | 矩形、多边形、手绘标注、子格采图、父子版本和覆盖范围 | 标注换网格不漂移，局部重算不污染邻格，同一位置只计一次 |
-| 6 · D / E | 已确认事项关联设施，未定位事项单列。再接入 v3 临时点、停留时间、必查预算与方案冻结 | 同格多设施与 v1/v2 可回放。超预算明确提示，地图与保存的顺序一致 |
+| 6a · D 已确认 | 按格、圈选交集或子格关联设施，未定位事项单列 | 同格多设施、换网格保留必查、按版本回看与 v1/v2 兼容 |
+| 6b · E 待开展 | v3 临时点、停留时间、必查预算与方案冻结 | 超预算明确提示，地图与保存的顺序一致 |
 | 7 · F / G | 现场回填与证据版本相连，分层抽查，有独立样本后评估主动学习 | 单独统计纠错、误改、仍未知、核查时间及现场收益。人工采纳不能直接充当真实标签 |
 
-**后续衔接**　D 轮需区分整格必查、区域意见和自动候选。用位置及证据版本关联设施，无法定位的范围继续待核实。现有巡查策略与回放约定保持兼容。
+**后续衔接**　D 轮沿用 v2 的例行全访与到期复查，必查随例行全访保留。E 轮再处理预算不足时的必查约束，继续兼容既有任务。

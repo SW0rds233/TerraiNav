@@ -4,6 +4,12 @@
     <button type="button" class="close-detail" aria-label="关闭检查点详情"
       @click="emit('close')">收起</button>
   </header>
+  <details v-if="brief && activePoint && attached.length" :key="activePoint" open>
+    <summary>来自地形分析 · {{ attached.length }} 项{{ required ? ' · 必查' : '' }}</summary>
+    <IssueList :items="attached" :points="points" :point="activePoint" :brief="brief" />
+    <button v-if="!locked && required" class="tn-outline" @click="release(activePoint)">解除本次必查</button>
+    <button v-else-if="!locked && brief.released[activePoint]" class="tn-outline" @click="emit('relock',activePoint)">恢复本次必查</button>
+  </details>
   <template v-if="activeInfo && locked">
     <strong>{{ activeInfo.name || '未命名检查点' }}</strong>
     <h4>检查事项</h4><p class="notes">{{ activeInfo.items || '尚未填写' }}</p>
@@ -19,22 +25,33 @@
     <button v-if="version === 2" type="button" @click="emit('toggleDue', activePoint)">
       {{ due ? '取消此设施到期标记' : '标记此设施到期' }}
     </button>
-    <button type="button" class="remove" @click="emit('remove', activePoint)">从本次任务移除</button>
+    <button type="button" :disabled="required" class="remove" @click="emit('remove', activePoint)">{{ required ? '解除必查后可移除' : '从本次任务移除' }}</button>
     <small>保存任务后可回填巡查结果。</small>
   </template>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import IssueList from '../handoff/IssueList.vue'
+import type { Brief } from '../handoff/types'
 import PointResultForm from '@/components/dashboard/PointResultForm.vue'
 import type { PointResult } from '@/components/dashboard/inspectionResults'
 import type { PointInfo } from './inspectionRequests'
 
-defineProps<{
+const props = defineProps<{
+  brief?: Brief; required: boolean; points: number[]
   version: 1 | 2; cell?: number; locked: boolean; activePoint: number | null
   activeInfo?: PointInfo; due: boolean; result?: PointResult; savingResult: boolean; resultError: string
 }>()
-const emit = defineEmits<{ close: []; save: [result: PointResult]; toggleDue: [id: number]; remove: [id: number] }>()
+const emit = defineEmits<{
+  close: []; save: [result: PointResult]; toggleDue: [id: number]; remove: [id: number]
+  release: [id: number, note: string]; relock: [id: number]
+}>()
+const attached = computed(() => props.brief?.items.filter(i => i.ids.includes(props.activePoint!)) ?? [])
+function release(id: number) {
+  const note = window.prompt('解除 F-' + id + ' 在本任务中的必查要求，请填写理由。原复核记录保持不变。')
+  if (note != null) emit('release', id, note)
+}
 const detailHeading = ref<HTMLElement | null>(null)
 defineExpose({ focus: () => detailHeading.value?.focus({ preventScroll: true }) })
 </script>

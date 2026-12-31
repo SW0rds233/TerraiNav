@@ -8,7 +8,7 @@ export interface Facility {
   lng: number
 }
 export interface Bounds { north: number; south: number; east: number; west: number }
-export interface Snapshot { bounds: Bounds; zoom?: number; rows: number; cols: number; cells: Cell[]; image: string }
+export interface Snapshot { terrainProfile?: 'surface' | 'shore' | 'relief'; bounds: Bounds; zoom?: number; rows: number; cols: number; cells: Cell[]; image: string }
 export interface LocatedFacility {
   facility: Facility
   cell: Cell

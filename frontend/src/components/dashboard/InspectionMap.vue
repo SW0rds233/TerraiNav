@@ -23,6 +23,7 @@ const props = defineProps<{
   selectedCells: Set<number>
   dueCells: Set<number>
   facilities: LocatedFacility[]
+  required: number[]
   selected: number[]
   due: number[]
   visits: number[]
@@ -77,8 +78,10 @@ watchEffect(cleanup => {
     const selected = props.selected.includes(id)
     const style = later ? 'later' : index >= 0 ? 'visited' : props.due.includes(id) ? 'due' :
       selected ? 'selected' : 'available'
+    const required = props.required.includes(id)
+    if (required) title += ' · 必查'
     badge(layer, position, index >= 0 ? String(index + 1) : later ? '延' : selected ? '•' : '+',
-      'stop ' + style + (props.active === id ? ' active' : ''), choose, title)
+      'stop ' + style + (required ? ' must-visit' : '') + (props.active === id ? ' active' : ''), choose, title)
   }
   for (const cell of snap.cells) {
     const select = (position: Position) => emit('cell', cell, position)
@@ -99,3 +102,7 @@ watchEffect(cleanup => {
   }
 })
 </script>
+
+<style>
+.tn-badge.stop.must-visit span { border-color: var(--amber); box-shadow: 0 0 0 2px #50320b; }
+</style>

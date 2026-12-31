@@ -68,6 +68,7 @@
             <button class="tn-outline" :disabled="review.busy" @click="local.open('regions')">区域标注 · {{ local.data?.regions.length ?? 0 }}</button>
             <button class="tn-outline" :disabled="review.busy" @click="local.open('refine')">{{ local.adopted ? '查看子格' : '精细分析' }}</button>
           </div>
+          <button v-if="review.editable" class="tn-outline" :disabled="!canReview" @click="emit('candidates')">审阅候选 · 使用当前采用版</button>
           <small v-if="local.adopted" class="tn-amber">本格当前按子格统计。此处显示父格依据，修改父格不会覆盖子格。</small>
           <div class="tn-segments review-modes" role="group" aria-label="人工复核操作">
             <button v-for="choice in choices" :key="choice.id" :aria-pressed="review.panel === choice.id"
@@ -120,8 +121,8 @@ import RevisionHistory from './RevisionHistory.vue'
 import ReviewDiff from './ReviewDiff.vue'
 import './review.css'
 
-const props = defineProps<{ review: Review; cellId: number; original: string; source: TerrainResult; historyId: number | null }>()
-const emit = defineEmits<{ locate: [number]; focus: [number] }>()
+const props = defineProps<{ canReview: boolean; review: Review; cellId: number; original: string; source: TerrainResult; historyId: number | null }>()
+const emit = defineEmits<{ candidates: []; locate: [number]; focus: [number] }>()
 const session = defineModel<string>('session', { required: true })
 const scroll = ref<HTMLElement>()
 const review = props.review

@@ -1,6 +1,7 @@
 <template>
   <MapSelector ref="selector" :tile-source="tileSource" :region="region" @update:bounds="emit('bounds', $event)" />
-  <LocalMap v-if="map && result" :map="map" :result="result" :grid="grid" :preview="!!before"
+  <CandidateMap v-if="map && result && board.visible" :map="map" :result="result" />
+  <LocalMap v-if="map && result" :map="map" :result="result" :grid="grid" :preview="!!before" :selecting="board.visible"
     @select="id => emit('select', cells[id-1]!)" />
   <div v-if="(compare || before) && heat" class="tn-divider" :style="{ left: split + '%' }">
     <span>{{ before ? '当前采用' : '底图' }}</span><span>{{ before ? '修改预览' : mode === 'quality' ? '不确定性' : '热图' }}</span>
@@ -12,6 +13,8 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount, shallowRef, watchEffect } from 'vue'
 import L from 'leaflet'
+import CandidateMap from '@/features/handoff/CandidateMap.vue'
+import { candidateBoard } from '@/features/handoff/candidateContext'
 import LocalMap from '@/features/detail/LocalMap.vue'
 import { localWorkspace } from '@/features/detail/localContext'
 import MapSelector from './MapSelector.vue'
@@ -45,6 +48,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ bounds: [value: Viewport]; select: [cell: TerrainCell] }>()
 const local = localWorkspace()
+const board = candidateBoard()
 const selector = ref<InstanceType<typeof MapSelector> | null>(null)
 const map = shallowRef<L.Map>()
 const split = ref(50), mapWidth = ref(0)
@@ -176,7 +180,7 @@ watchEffect(cleanup => {
   }
 })
 watchEffect(cleanup => {
-  if (!map.value || !props.result || !props.path) return
+  if (!map.value || !props.result || !props.path || board.visible) return
   const group = L.layerGroup().addTo(map.value)
   const next = routeCells(props.result).map(c => c.center)
   if (props.before) {

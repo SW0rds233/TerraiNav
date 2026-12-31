@@ -14,10 +14,11 @@
     <template #rail>
       <button @click="overview"><DeskIcon name="area" />{{ region ? '全局' : '选区' }}</button>
       <button v-if="!region && !reportId && profile !== 'relief'" @click="settings"><DeskIcon name="wave" />模型</button>
-      <button v-if="result" :disabled="review.busy || !!review.preview || saving || !!retrying || local.run.running"
+      <button v-if="result" :disabled="board.visible || review.busy || !!review.preview || saving || !!retrying || local.run.running"
         :aria-pressed="local.active && local.tab === 'regions'" @click="local.open('regions')"><DeskIcon name="focus" />圈选</button>
-      <button v-if="result" :disabled="review.busy || !!review.preview || saving || !!retrying"
+      <button v-if="result" :disabled="board.visible || review.busy || !!review.preview || saving || !!retrying"
         :aria-pressed="local.active && local.tab === 'refine'" @click="local.open('refine')"><DeskIcon name="grid" />精查</button>
+      <button v-if="result" :disabled="!canReview" :aria-pressed="board.visible" @click="candidates"><DeskIcon name="pin" />选点</button>
       <button :disabled="!result" :aria-pressed="expanded" @click="expanded = !expanded"><DeskIcon name="route" />路线</button>
     </template>
 
@@ -30,7 +31,12 @@
 
     <template #summary>
       <DeskIcon name="grid" />
-      <template v-if="result">
+      <template v-if="board.visible">
+        <strong class="tn-mint">已确认 {{ board.summary.points.length }} 处</strong>
+        <span>必查 {{ board.summary.must.length }}</span>
+        <span class="tn-amber">待处理 {{ board.summary.pending }} 项</span>
+      </template>
+      <template v-else-if="result">
         <strong :class="counts.success ? 'tn-mint' : 'tn-amber'">已评分 {{ counts.success }}/{{ stats?.leaves ?? cells.length }}</strong>
         <span v-if="stats" class="path-status">有分面积 {{ (stats.coverage * 100).toFixed(1) }}%</span>
         <span v-if="counts.abstained" class="tn-amber">{{ review.current ? '证据不足' : '拒判' }} {{ counts.abstained }}</span>
@@ -66,11 +72,13 @@
     </template>
 
     <p v-if="error" role="alert" class="tn-error">{{ error }}</p>
-    <MapResultPanel ref="inspector" :original="original" v-if="source && result && selected" :result="result" :selected="selected" :start="start" :saved="review.label || saved"
+    <CandidatePanel ref="candidatePanel" v-if="board.visible && selected" :cell="selected.id"
+      @select="selectParent" @locate="locate" @close="closeCandidates" />
+    <MapResultPanel ref="inspector" :original="original" :can-review="canReview" @candidates="candidates" v-else-if="source && result && selected" :result="result" :selected="selected" :start="start" :saved="review.label || saved"
       :reviewing="review.visible" :copy-label="review.label" :must="review.summary?.must ?? []" :unresolved="review.summary?.pending ?? []" @review="review.open()"
       :archived="!!reportId || !!review.current" :archive-failed="archiveFailed" @archive="persist" :retrying="retrying" :saving="saving" @retry="retryOriginal"
       @select="choose" @focus="focus" @home="overview" @route="expanded = true; map?.showRoute(); shell?.hidePanel()">
-      <ReviewPanel v-model:session="session" :review="review" :history-id="historyId" :source="source"
+      <ReviewPanel :can-review="canReview" @candidates="candidates" v-model:session="session" :review="review" :history-id="historyId" :source="source"
         :cell-id="selected.id" :original="original" @focus="zoomTo" @locate="locate" />
     </MapResultPanel>
     <div class="tn-section" v-else-if="reportId">
@@ -93,6 +101,8 @@ import DeskIcon from './DeskIcon.vue'
 import TerrainMapStage from '@/features/terrain/TerrainMapStage.vue'
 import TerrainSetupPanel from '@/features/terrain/TerrainSetupPanel.vue'
 import { useTerrainTask } from '@/features/terrain/useTerrainTask'
+import CandidatePanel from '@/features/handoff/CandidatePanel.vue'
+import { provideCandidates } from '@/features/handoff/candidateContext'
 import { useLocal } from '@/features/detail/useLocal'
 import { localKey } from '@/features/detail/localContext'
 import '@/features/detail/local.css'
@@ -106,8 +116,8 @@ import { useReportMedia } from '@/shared/http/useReportMedia'
 import { failure, readReportFile } from '@/shared/http/client'
 import * as terrainService from './terrainService'
 
-const enterReview = useRoute().query.review === '1'
-const reportId = String(useRoute().query.report || '')
+const entry = useRoute().query
+const reportId = String(entry.report || '')
 const inspector = ref<InstanceType<typeof MapResultPanel> | null>(null)
 const shell = ref<InstanceType<typeof WorkbenchShell> | null>(null)
 const map = ref<InstanceType<typeof TerrainMapStage> | null>(null)
@@ -131,13 +141,31 @@ const cells = computed(() => result.value?.cells ?? sourceCells.value)
 const selected = computed(() => result.value?.cells[(sourceSelected.value?.id ?? 1) - 1])
 const local = useLocal(review, {
   selected: () => selected.value?.id ?? 1, session: () => session.value,
-  select: id => { sourceSelected.value = source.value?.cells[id - 1] },
+  select: selectParent,
   zoom: zoomTo, overview, panel: show => {
     if (show) { inspector.value?.showDetail(); shell.value?.showPanel() }
     else shell.value?.hidePanel()
   },
 })
 provide(localKey, local)
+const candidatePanel = ref<InstanceType<typeof CandidatePanel> | null>(null)
+const board = provideCandidates(review, () => source.value, () => historyId.value)
+const canReview = computed(() => !!historyId.value && !review.busy && !review.preview && !saving.value &&
+  !retrying.value && !local.run.running && !local.sketch && !local.region.hit && (!review.current || review.editable))
+let returnToReview = false
+function selectParent(id: number) { sourceSelected.value = source.value?.cells[id - 1] }
+function candidates() {
+  if (!canReview.value) return
+  shell.value?.showPanel()
+  if (board.visible) return
+  returnToReview = review.visible
+  review.visible = false
+  void board.open()
+}
+function closeCandidates() {
+  board.visible = false
+  review.visible = returnToReview
+}
 const stats = computed(() => result.value?.local?.stats)
 const counts = computed(() => stats.value?.counts ?? result.value!.evidence.counts)
 const reportFile = useReportMedia(() => {
@@ -156,7 +184,7 @@ function allowExit() {
     if (!window.confirm('离开将停止本批后续请求，已发送的子格可能计费。继续吗？')) return false
     local.run.stop()
   }
-  return !review.busy && ((!review.dirty && !review.preview && !local.region.hit) || window.confirm('将离开复核，未保存的待审变动、圈选和预览会丢失。继续吗？'))
+  return !review.busy && ((!board.dirty && !review.dirty && !review.preview && !local.region.hit) || window.confirm('将离开复核，未带入的选点、待审变动、圈选和预览会丢失。继续吗？'))
 }
 onBeforeRouteLeave(allowExit)
 onBeforeRouteUpdate(allowExit)
@@ -182,6 +210,12 @@ function focus(cell: TerrainCell) {
 function choose(cell: TerrainCell) {
   if (busy.value || (reportId && !result.value)) return
   if (!result.value) { start.value = cell.id; return }
+  if (board.visible) {
+    selectParent(cell.id)
+    candidatePanel.value?.pickCell(cell.id)
+    shell.value?.showPanel()
+    return
+  }
   if (local.mapSelect(cell.id, undefined)) return
   sourceSelected.value = source.value?.cells[cell.id - 1]
   review.choose(cell.id)
@@ -201,9 +235,15 @@ watch(source, (data, previous) => {
   if (!data) expanded.value = false
   else if (!previous) {
     overview()
-    if (reportId && enterReview) {
+    if (reportId && (entry.review === '1' || entry.branch)) {
       shell.value?.showPanel()
-      void review.open()
+      if (typeof entry.branch === 'string' && /^[0-9a-f]{32}$/.test(entry.branch)) {
+        review.visible = true
+        void review.load(entry.branch).then(() => {
+          const rev = Number(entry.revision)
+          if (review.current && Number.isInteger(rev) && rev > 0 && rev < review.current.head) void review.inspect(rev)
+        })
+      } else void review.open()
     }
   }
 }, { flush: 'post' })
