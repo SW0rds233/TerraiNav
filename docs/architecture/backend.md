@@ -2,7 +2,7 @@
 
 [返回结构总览](README.md) · [前端对应模块](frontend.md) · 基线 [342cc66](https://github.com/SW0rds233/TerraiNav/commit/342cc660ae056acbcd508626cf873c3cf088f8a6)
 
-2026-12-30 更新。第 1 节说明当前实现，第 2、3 节保留原 C 轮的复现证据和风险清单。旧行号固定指向 C 轮提交。当前进展和未验证范围见[前置整理](../pre-c1/README.md)、[C.1 杭州报告](../round-c1/README.md)、[C+ 杭州报告](../round-c-plus/README.md)和[D 杭州报告](../round-d/README.md)。
+2026-12-31 更新。第 1 节说明当前实现，第 2、3 节保留原 C 轮的复现证据和风险清单。旧行号固定指向 C 轮提交。当前进展和未验证范围见[前置整理](../pre-c1/README.md)、[C.1 杭州报告](../round-c1/README.md)、[C+ 杭州报告](../round-c-plus/README.md)、[D 杭州报告](../round-d/README.md)和[E 杭州报告](../round-e/README.md)。
 
 ## 1. 从哪个入口读起
 
@@ -23,7 +23,8 @@
 | [区域几何](../../backend/terrainav/detail/geometry.py)、[区域记录](../../backend/terrainav/detail/regions.py)、[采用层级](../../backend/terrainav/detail/layers.py) | 地理边界、计算交集、排除和新网格匹配 | 复用复核预览与采纳。局部意见只附在相交子格，不写入事实 |
 | [采样计划](../../backend/terrainav/detail/studies.py)、[执行](../../backend/terrainav/detail/runs.py)、[采集](../../backend/terrainav/detail/sampling.py)、[选点](../../backend/terrainav/detail/planning.py) | 明示调用与采样范围，逐个子格推进，子格替代父格参与统计 | detail_studies 表保存进度和图片。外部调用不占用数据库事务，采纳后按有分面积加权并保留实际路线落点 |
 | [terrainav/handoff](../../backend/terrainav/handoff) | catalog 读取归档或已采用证据并匹配本人设施，decisions 核对选择，records 保存清单，routes 提供接口 | `inspection_handoffs` 按账户隔离，引用期间保留源报告。上线前需明确保留期 |
-| [inspection_history.py](../../backend/inspection_history.py) | 登录会话签发和校验、设施库、v1/v2 任务快照、到期预约与版本化回填 | 抽出账户模块，保留设施归属、重复创建保护、同一任务同一点的版本冲突处理 |
+| [planning/records.py](../../backend/terrainav/planning/records.py) → [solver.py](../../backend/terrainav/planning/solver.py) → [tours.py](../../backend/terrainav/planning/tours.py) | 账户和范围核对、全访与限时选择、必查约束、返程成本和预算档位 | 12 点内精确求解，大点集使用有界启发式。共用预览和冻结口径 |
+| [inspection_history.py](../../backend/inspection_history.py) | 登录会话签发和校验、设施库、v1/v2 快照与 v3 冻结、到期预约与版本化回填 | 抽出账户模块，保留设施归属、重复创建保护、同一任务同一点的版本冲突处理 |
 | [database.py](../../backend/database.py) 与 [models.py](../../backend/models.py) | 连接选择、建表、用户与历史、压缩报告、设施及巡查记录 | 把连接选择移到显式初始化。新增复核表时提供迁移与回退方案，既有报告保持可读 |
 | [assess.py](../../backend/assess.py)、[main.py](../../backend/main.py)、[heatmap.py](../../backend/heatmap.py) | 旧 FAHP、命令行分析、绘图示例 | 核实外部调用后再收纳进兼容目录，避免将新旧模板分数混在一起 |
 | [app.py](../../backend/app.py) | 另一套 Flask 应用，包含灰度分块、演示上传及维护入口 | 与主工作台分离。确认用途后单独保留开发入口，不将维护路由自动注册进正式应用 |
@@ -40,10 +41,13 @@
 | `/api/reviews/<branch>/refinements` 下的 `plan`、`start`、`step`、`pause`、`<key>/image` | [局部路由](../../backend/terrainav/detail/routes.py)检查账户、版本、请求及模型归属。前端逐格请求，临时结果与采用版分离 |
 | `POST /api/inspection_handoffs/catalog` | 按证据和本人设施生成候选，区分整格、实际交集和子格。恢复最近确认的组合 |
 | `POST /api/inspection_handoffs` → `GET /api/inspection_handoffs/<key>` | 校验后保存独立清单并复用归档图片。v2 任务可附清单引用与解除必查理由，服务端复核归属与必查保留情况，旧记录按原格式读取 |
+| `POST /api/inspection_runs/plan` → `POST /api/inspection_runs` | 预览不传影像。冻结时核对本人设施及清单、原证据范围、临时点和方案标识，过期输入返回 409。v3 在原压缩记录中保存实际方案 |
 | `/api/inspection_snapshot` → `/api/inspection_runs` | 采图与格心高程，按需做背景分类。客户端提交巡查参数和快照，服务端核对网格、检查点与设施归属。巡查图像随记录压缩保存 |
 | `/api/inspection_runs/facilities`、`/scheduled`、`/<run>/results` | 设施登记和定位、预约查询、结果读取。写回到 `/<run>/results/<point>`，以记录版本避免静默覆盖。后三个相对路径共用 inspection_runs 前缀 |
 | `/api/tile/…`、`/api/map_overlay`、`/api/geocode` | 瓦片、等高线及地名定位。等高线底图、单张瓦片、叠加图共用渲染模块，不能将显示颜色作为判读依据 |
 | `/api/get_heatmap`、`/api/get_threat_data`、`/api/get_pathmap` | 前两个走旧上传分析，后者接受矩阵。与正式工作台的目的、评分规则和起点约束分别维护 |
+
+v3 的设施使用正整数，临时点使用任务内负整数。新增 `inspection_run_temporary_points` 只索引任务、临时点和保存时格号，预约查询无需解压图片。v3 回填限定为冻结路线中的到访点，顺延点保留在历史中。旧客户端无法解释 v3，回退时保留新表与记录。
 
 ## 2. C 轮基线的三个问题与修复
 

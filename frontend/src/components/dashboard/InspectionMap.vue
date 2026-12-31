@@ -9,6 +9,7 @@ import MapSelector from './MapSelector.vue'
 import { badge, extent, gridCell, routeLine } from './mapLayers'
 import { regionCells } from './terrainGrid'
 import type { Bounds, Snapshot, LocatedFacility } from './facilities'
+import { tag } from '@/features/planning/stops'
 import type { Cell, Position } from './inspectionPlan'
 
 const props = defineProps<{
@@ -81,7 +82,7 @@ watchEffect(cleanup => {
     const required = props.required.includes(id)
     if (required) title += ' · 必查'
     badge(layer, position, index >= 0 ? String(index + 1) : later ? '延' : selected ? '•' : '+',
-      'stop ' + style + (required ? ' must-visit' : '') + (props.active === id ? ' active' : ''), choose, title)
+      'stop ' + style + (id < 0 ? ' temporary' : '') + (required ? ' must-visit' : '') + (props.active === id ? ' active' : ''), choose, title)
   }
   for (const cell of snap.cells) {
     const select = (position: Position) => emit('cell', cell, position)
@@ -95,14 +96,15 @@ watchEffect(cleanup => {
       badge(layer, cell.center, String(cell.id), props.dueCells.has(cell.id) ? 'index due' : 'index')
     }
   }
-  for (const p of props.routes) routeLine(layer, p.route, p.color, p.review && props.routes.length > 1)
+  for (const p of props.routes) routeLine(layer, p.route, p.color, true)
   for (const entry of props.facilities) {
     const f = entry.facility
-    drawStop(f.id, [f.lat, f.lng], f.name + ' · F-' + f.id, () => emit('facility', entry))
+    drawStop(f.id, [f.lat, f.lng], f.name + ' · ' + tag(f.id), () => emit('facility', entry))
   }
 })
 </script>
 
 <style>
+.tn-badge.stop.temporary span { border-radius: 5px; }
 .tn-badge.stop.must-visit span { border-color: var(--amber); box-shadow: 0 0 0 2px #50320b; }
 </style>

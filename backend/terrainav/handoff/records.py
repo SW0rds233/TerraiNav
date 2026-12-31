@@ -66,9 +66,9 @@ def snapshot(db, files, owner, data):
 def attach(db, owner, record):
     """Resolve a minimal reference on save. Never accept client-authored evidence or lock lists."""
     ref = record.get("handoff")
-    if (record["version"] != 2 or not isinstance(ref, dict) or set(ref) != {"id", "released"}
+    if (record["version"] not in (2, 3) or not isinstance(ref, dict) or set(ref) != {"id", "released"}
             or not isinstance(ref["released"], dict)):
-        raise ValueError("核查清单须关联已登记设施和有效采纳记录")
+        raise ValueError("核查清单须关联有效选点记录")
     draft = owned(db, owner, ref["id"])
     released = ref["released"]
     if (not set(released).issubset({str(i) for i in draft["must"]})

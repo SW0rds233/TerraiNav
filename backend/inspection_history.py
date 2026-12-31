@@ -14,7 +14,8 @@ from sqlalchemy.exc import IntegrityError
 
 from database import get_db
 from terrainav.handoff.records import attach as attach_handoff
-from models import Facility, InspectionRun, LoginSession, InspectionResult, RunFacility
+from terrainav.planning.records import calculate
+from models import Facility, InspectionRun, LoginSession, InspectionResult, RunFacility, RunTemporaryPoint
 
 history = Blueprint("inspection_history", __name__, url_prefix="/api/inspection_runs")
 
@@ -71,8 +72,10 @@ def facilities():
 
 
 def validate(record):
-    if type(record["version"]) is not int or record["version"] not in (1, 2):
+    if type(record["version"]) is not int or record["version"] not in (1, 2, 3):
         raise ValueError("无法读取此任务版本")
+    if record["version"] < 3 and any(k in record for k in ("plan", "planKey", "planning", "temporary")):
+        raise ValueError("临时点与冻结方案需要 v3 任务")
     if record.get("reviewOrder", "entered") not in ("entered", "nearest"):
         raise ValueError("未知复查策略")
     snap = record["snapshot"]
@@ -91,7 +94,8 @@ def validate(record):
     points, due = record["points"], record["due"]
     if not points or not isinstance(points, list) or not isinstance(due, list):
         raise ValueError("请至少选择一个检查点")
-    if any(type(i) is not int or i <= 0 for i in [record["start"], *points, *due]):
+    if (type(record["start"]) is not int or record["start"] <= 0
+            or any(type(i) is not int or not i or (i < 0 and record["version"] < 3) for i in [*points, *due])):
         raise ValueError("点位编号无效")
     for i in ([record["start"], *points] if record["version"] == 1 else [record["start"]]):
         if i > len(cells) or cells[i-1]["missing"]:
@@ -133,6 +137,23 @@ def saved_facility_cells(db, owner, record):
     return occupied
 
 
+@history.post("/plan")
+def preview_plan():
+    with get_db() as db:
+        owner = account(db)
+        if not owner:
+            return jsonify(error="请重新登录以试算巡查方案"), 401
+        try:
+            answer, _ = calculate(db, owner, request.get_json())
+        except (KeyError, IndexError, TypeError, AttributeError, OverflowError):
+            return jsonify(error="请检查巡查参数、网格和点位"), 400
+        except LookupError:
+            return jsonify(error="找不到这份选点清单"), 404
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        return jsonify(answer)
+
+
 @history.route("", methods=["GET", "POST"])
 def collection():
     with get_db() as db:
@@ -151,14 +172,24 @@ def collection():
                 raise ValueError("任务名须为 1 至 200 个字符")
             record = body["record"]
             validate(record)
-            occupied = saved_facility_cells(db, owner, record)
-            if "handoff" in record:
-                try:
-                    attach_handoff(db, owner, record)
-                except LookupError:
-                    return jsonify(error="找不到这份选点清单"), 404
-                except ValueError as exc:
-                    return jsonify(error=str(exc)), 400
+            try:
+                if record["version"] == 3:
+                    plan, occupied = calculate(db, owner, record, freeze=True)
+                    if not plan["selected"]:
+                        return jsonify(error="当前方案未满足约束或没有可到访的检查点，无法冻结"), 400
+                    if record.pop("planKey", None) != plan["key"]:
+                        return jsonify(error="试算结果与当前输入不一致，请重新试算后冻结"), 409
+                    record["plan"] = plan
+                else:
+                    occupied = saved_facility_cells(db, owner, record)
+                    if "handoff" in record:
+                        attach_handoff(db, owner, record)
+            except (KeyError, IndexError):
+                raise
+            except LookupError:
+                return jsonify(error="找不到这份选点清单"), 404
+            except ValueError as exc:
+                return jsonify(error=str(exc)), 400
             packed = gzip.compress(json.dumps(record, separators=(",", ":"), sort_keys=True,
                                               allow_nan=False).encode(), compresslevel=1, mtime=0)
         except (IndexError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
@@ -167,7 +198,9 @@ def collection():
         try:
             db.flush()
             db.add_all(RunFacility(run_id=run_id, facility_id=facility_id, cell=cell)
-                       for facility_id, cell in occupied.items())
+                       for facility_id, cell in occupied.items() if facility_id > 0)
+            db.add_all(RunTemporaryPoint(run_id=run_id, point_id=i, cell=cell)
+                       for i, cell in occupied.items() if i < 0)
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -196,13 +229,17 @@ def scheduled():
         if not owner:
             return jsonify(error="请重新登录"), 401
         rows = (db.query(InspectionRun.id, InspectionRun.name, InspectionResult.point_id,
-                         InspectionResult.point_name, InspectionResult.review_date, RunFacility.cell)
+                         InspectionResult.point_name, InspectionResult.review_date, RunFacility.cell,
+                         RunTemporaryPoint.cell.label("temporary_cell"))
                 .join(InspectionResult, InspectionResult.run_id == InspectionRun.id)
                 .outerjoin(RunFacility, and_(RunFacility.run_id == InspectionResult.run_id,
                                             RunFacility.facility_id == InspectionResult.point_id))
+                .outerjoin(RunTemporaryPoint, and_(RunTemporaryPoint.run_id == InspectionResult.run_id,
+                                                  RunTemporaryPoint.point_id == InspectionResult.point_id))
                 .filter(InspectionRun.user_id == owner, InspectionResult.review_date.isnot(None))
                 .order_by(InspectionResult.review_date, InspectionRun.id, InspectionResult.point_id))
-        return jsonify([dict(run=r.id, task=r.name, point=r.point_id, cell=r.cell or r.point_id, name=r.point_name,
+        return jsonify([dict(run=r.id, task=r.name, point=r.point_id, cell=r.cell or r.temporary_cell or r.point_id,
+                             name=r.point_name,
                              reviewDate=r.review_date.isoformat()) for r in rows])
 
 
@@ -218,7 +255,7 @@ def results(run_id):
         return jsonify([r.as_dict() for r in db.query(InspectionResult).filter_by(run_id=str(run_id))])
 
 
-@history.put("/<uuid:run_id>/results/<int:point>")
+@history.put("/<uuid:run_id>/results/<int(signed=True):point>")
 def write_result(run_id, point):
     body = request.get_json()
     with get_db() as db:
@@ -229,6 +266,8 @@ def write_result(run_id, point):
         if not run:
             return jsonify(error="找不到这条任务记录"), 404
         record = json.loads(gzip.decompress(run.payload))
+        if record["version"] == 3 and point not in record["plan"]["selected"]["visits"]:
+            return jsonify(error="只能回填本次已冻结路线内的到访点"), 400
         if point not in record["points"]:
             return jsonify(error="该点不在任务检查点中"), 400
         try:
@@ -246,7 +285,9 @@ def write_result(run_id, point):
         try:
             if revision == 0:
                 name = record.get("pointInfo", {}).get(str(point), {}).get("name", "")
-                if not name and record["version"] == 2:
+                if not name and point < 0:
+                    name = f"临时点 T-{abs(point)}"
+                if not name and record["version"] >= 2 and point > 0:
                     name = next(f["name"] for f in record["facilities"] if f["id"] == point)
                 db.add(InspectionResult(run_id=key[0], point_id=point, point_name=name, **fields))
             else:

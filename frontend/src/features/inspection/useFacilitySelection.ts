@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { requestError, runs } from '@/components/dashboard/inspectionHistory'
 import { containingCell, type Facility, type LocatedFacility } from '@/components/dashboard/facilities'
 import type { Cell, Position } from '@/components/dashboard/inspectionPlan'
+import { tag } from '../planning/stops'
 import type { useInspectionRun } from './useInspectionRun'
 
 export function useFacilitySelection(run: ReturnType<typeof useInspectionRun>,
@@ -22,14 +23,15 @@ export function useFacilitySelection(run: ReturnType<typeof useInspectionRun>,
   }
   const mapTools = [
     { value: 'start', label: '设置起点', hint: '点击可用格设置共同起点。' },
-    { value: 'point', label: '添加检查点', hint: '点击空格添加检查点，点击已有点查看详情。' },
+    { value: 'point', label: '选设施', hint: '点已有设施查看详情，也可在地图上登记新设施。' },
+    { value: 'temp', label: '临时点', hint: '点击实际位置新增临时检查点，仅用于本任务。可在详情中关联待定位事项。' },
     { value: 'due', label: '标记到期', hint: '点格子标记到期，再点取消；新格子会加入检查点。' },
   ] as const
   type MapTool = typeof mapTools[number]['value']
   const tool = ref<MapTool>('start')
   const toolHint = computed(() => {
-    if (version.value === 2 && tool.value === 'point') return '点设施查看详情，点地图位置登记或选择同格设施。'
-    if (version.value === 2 && tool.value === 'due') return '点设施标记到期；同格多处可在详情中分别标记。'
+    if (version.value !== 1 && tool.value === 'point') return '点设施查看详情，点地图位置登记或选择同格设施。'
+    if (version.value !== 1 && tool.value === 'due') return '点设施标记到期；同格多处可在详情中分别标记。'
     return mapTools.find(mode => mode.value === tool.value)?.hint
   })
   function chooseTool(mode: MapTool) {
@@ -50,15 +52,16 @@ export function useFacilitySelection(run: ReturnType<typeof useInspectionRun>,
     focusHeading()
   }
   function removePoint(id: number) {
-    if (locked || busy.value || run.removalError([id])) return
+    if (locked || run.sample || busy.value || run.removalError([id])) return
     ids.value = ids.value.filter(point => point !== id)
     due.value = due.value.filter(point => point !== id)
+    run.planner.draft.forget([id])
     delete pointInfo.value[id]
     activePoint.value = null
   }
   function addFacility(id: number) {
     const entry = located.value.get(id)
-    if (locked || !entry || entry.cell.missing) return
+    if (locked || run.sample || id <= 0 || !entry || entry.cell.missing) return
     if (!ids.value.includes(id)) {
       ids.value.push(id)
       pointInfo.value[id] = { name: entry.facility.name, items: entry.facility.items }
@@ -69,7 +72,7 @@ export function useFacilitySelection(run: ReturnType<typeof useInspectionRun>,
   let lastRegistration = { signature: '', key: '' }
   async function registerFacility(name: string, items: string) {
     const position = picker.value?.position
-    if (!position || busy.value || locked) return
+    if (!position || busy.value || locked || run.sample) return
     const payload = { name, items, lat: position[0], lng: position[1] }
     const signature = JSON.stringify(payload)
     if (lastRegistration.signature !== signature) lastRegistration = { signature, key: crypto.randomUUID() }
@@ -85,6 +88,7 @@ export function useFacilitySelection(run: ReturnType<typeof useInspectionRun>,
   }
 
   function toggleDue(id: number) {
+    if (locked || busy.value || run.sample) return
     due.value = due.value.includes(id) ? due.value.filter(point => point !== id) : [...due.value, id]
     feedback.value = pointLabel(id) + (due.value.includes(id) ? '已标记到期。' : '已取消到期标记。')
   }
@@ -99,12 +103,24 @@ export function useFacilitySelection(run: ReturnType<typeof useInspectionRun>,
   }
   function select(cell: Cell, position: Position) {
     if (busy.value || savingResult.value) return
-    if (version.value === 2 && data.value) cell = containingCell(data.value.cells, ...position) ?? cell
+    if (version.value !== 1 && data.value) cell = containingCell(data.value.cells, ...position) ?? cell
     resultError.value = ''
     feedback.value = '格 ' + cell.id + ' · ' + (cell.cover ?? (cell.classification_status === 'failed' ? '地表识别失败' : '无地表分类')) + ' · ' +
       (cell.elevation_m === null ? '高程缺失' : cell.elevation_m + ' m')
     if (cell.missing) { feedback.value += ' · ' + cell.missing; return }
-    if (version.value === 2 && (locked || tool.value !== 'start')) {
+    if (run.sample) {
+      if (ids.value.includes(-cell.id)) openDetails(-cell.id)
+      return
+    }
+    if (!locked && tool.value === 'temp') {
+      const p = run.planner.draft.add(position)
+      pointInfo.value[p.id] = { name: '临时点 ' + tag(p.id), items: '' }
+      ids.value.push(p.id)
+      feedback.value = tag(p.id) + ' 仅用于本任务，未登记设施。'
+      openDetails(p.id)
+      return
+    }
+    if (version.value !== 1 && (locked || tool.value !== 'start')) {
       activePoint.value = null
       pickerError.value = ''
       configuring.value = false

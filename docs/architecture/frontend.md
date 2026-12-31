@@ -9,12 +9,12 @@
 | 页面 | C 轮 → 前置整理行数 | 留在页面的工作 | 抽出的模块 |
 |---|---:|---|---|
 | [MapAnalysis.vue](../../frontend/src/components/dashboard/MapAnalysis.vue) | 388 → 151 | 页面装配、选中格与地图联动 | [TerrainMapStage.vue](../../frontend/src/features/terrain/TerrainMapStage.vue) 和 [useTerrainLayers.ts](../../frontend/src/features/terrain/useTerrainLayers.ts) 管图层，[TerrainSetupPanel.vue](../../frontend/src/features/terrain/TerrainSetupPanel.vue) 管选区与模型连接，[useTerrainTask.ts](../../frontend/src/features/terrain/useTerrainTask.ts) 管等待、重试、归档与只读恢复 |
-| [InspectionWorkspace.vue](../../frontend/src/components/dashboard/InspectionWorkspace.vue) | 552 → 233 | 地图、列表、焦点、保存跳转与重划确认 | [useInspectionRun.ts](../../frontend/src/features/inspection/useInspectionRun.ts) 管任务和回填，[useFacilitySelection.ts](../../frontend/src/features/inspection/useFacilitySelection.ts) 管设施与选择工具，[PointDetails.vue](../../frontend/src/features/inspection/PointDetails.vue) 管详情，[useInspectionPlans.ts](../../frontend/src/features/inspection/useInspectionPlans.ts) 与 [InspectionStrategyPanel.vue](../../frontend/src/features/inspection/InspectionStrategyPanel.vue) 管策略 |
+| [InspectionWorkspace.vue](../../frontend/src/components/dashboard/InspectionWorkspace.vue) | 552 → 265 | 地图、列表、焦点、保存跳转与重划确认 | [useInspectionRun.ts](../../frontend/src/features/inspection/useInspectionRun.ts) 管任务和回填，[useFacilitySelection.ts](../../frontend/src/features/inspection/useFacilitySelection.ts) 管设施与选择工具，[PointDetails.vue](../../frontend/src/features/inspection/PointDetails.vue) 管详情，[useInspectionPlans.ts](../../frontend/src/features/inspection/useInspectionPlans.ts) 与 [InspectionStrategyPanel.vue](../../frontend/src/features/inspection/InspectionStrategyPanel.vue) 管旧版策略，[planning](../../frontend/src/features/planning) 管 v3 |
 | [terrainService.ts](../../frontend/src/components/dashboard/terrainService.ts) | 82 → 89 | 地形请求、版本和配准校验 | [共享 HTTP](../../frontend/src/shared/http/client.ts) 管服务地址和凭据，[useReportMedia.ts](../../frontend/src/shared/http/useReportMedia.ts) 按需取图、复用并释放本地图片地址 |
 
 **图层接口。** 页面传入固定选区、当前视野、格子、起点和结果，接收视野、选格与错误事件。地图内部管理透明度、对照、模式和路径开关。父页只在需要时请求回到全局、聚焦单格或显示路线。没有可评分格时自动打开不确定性图。同一快照的新版本保留用户手动隐藏的路线。重新选区或卸载时取消等高线请求，晚到响应不能覆盖新结果。
 
-**巡查接口。** 页面先将 v1 格号或 v2 设施编号解析为带坐标的访问点，再交给策略模块。输入是起点、按录入顺序排列的全部点和当前到期点。模块复用 [plan](../../frontend/src/components/dashboard/inspectionPlan.ts)，例行计划访问全部点，复查计划按时限筛选。切换策略无须访问地图、账户或模型。面板只传回速度、预算和策略选择。只读回看锁定参数。
+**旧版巡查接口。** 页面先将 v1 格号或 v2 设施编号解析为带坐标的访问点，再交给策略模块。输入是起点、按录入顺序排列的全部点和当前到期点。模块复用 [plan](../../frontend/src/components/dashboard/inspectionPlan.ts)，例行计划访问全部点，复查计划按时限筛选。切换策略无须访问地图、账户或模型。面板只传回速度、预算和策略选择。只读回看锁定参数。
 
 ### C.1 复核工作台
 
@@ -44,6 +44,12 @@
 [候选面板和地图](../../frontend/src/features/handoff)从原报告或最新采用版读取事项。[useCandidates.ts](../../frontend/src/features/handoff/useCandidates.ts)管理加载、撤销和版本切换，[selection.ts](../../frontend/src/features/handoff/selection.ts)处理关联与必查状态。只在用户确认带入后跳转，网址使用清单编号。
 
 [useTransfer.ts](../../frontend/src/features/handoff/useTransfer.ts)负责恢复来源和事项，[transfer.ts](../../frontend/src/features/handoff/transfer.ts)按设施编号创建独立的 v2 草稿。[选点和草稿用例](../../frontend/tests/handoff.test.mjs)覆盖同格多设施与移出必查，[审阅控制用例](../../frontend/tests/candidateBoard.test.mjs)覆盖迟到响应和重复操作。体验路径和未测交互见[杭州 D 轮报告](../round-d/README.md)。
+
+### E 轮预算、点位与冻结
+
+[useDraft.ts](../../frontend/src/features/planning/useDraft.ts)合并人工必查、来源约束和临时点。[usePlanner.ts](../../frontend/src/features/planning/usePlanner.ts)为当前工作台提供计划状态。[usePreview.ts](../../frontend/src/features/planning/usePreview.ts)合并连续输入，丢弃旧响应。冻结按钮只接受与当前请求对应的可行结果。
+
+[BudgetPanel.vue](../../frontend/src/features/planning/BudgetPanel.vue)展示策略和增时档位。[PlanMode.vue](../../frontend/src/features/planning/PlanMode.vue)组合分段、对照与约束提示。[PointOptions.vue](../../frontend/src/features/planning/PointOptions.vue)处理每处时间和临时绑定。[restore.ts](../../frontend/src/features/planning/restore.ts)从保存顺序还原地图，旧版格心复制成临时点。见[前端规划用例](../../frontend/tests/planning.test.mjs)、[回放用例](../../frontend/tests/frozenPlan.test.mjs)及[杭州报告](../round-e/README.md)。
 
 ## 2. 下一步按职责迁移
 

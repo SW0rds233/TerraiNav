@@ -2,7 +2,7 @@ import { containingCell, locateFacilities, type Facility, type Snapshot } from '
 import type { Cell } from '../../components/dashboard/inspectionPlan'
 
 interface Draft {
-  version: 1 | 2
+  version: 1 | 2 | 3
   points: number[]
   due: number[]
   start: Cell | null
@@ -11,7 +11,7 @@ interface Draft {
 // Compute the whole change before applying it. A v1 cell ID is never a facility ID.
 export function previewRegrid(draft: Draft, registry: Facility[], next: Snapshot) {
   const locations = locateFacilities(registry, next)
-  const points = draft.version === 2 ? draft.points.filter(id => {
+  const points = draft.version !== 1 ? draft.points.filter(id => {
     const entry = locations.get(id)
     return entry && !entry.cell.missing
   }) : []

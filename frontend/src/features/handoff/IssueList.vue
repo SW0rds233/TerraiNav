@@ -15,13 +15,14 @@
 </template>
 
 <script setup lang="ts">
+import { tag as pointTag } from '../planning/stops'
 import { title, dates } from './format'
 import type { Brief, FrozenIssue } from './types'
 import { issueState } from './transfer'
 const props = defineProps<{ items: FrozenIssue[]; points: number[]; brief: Brief; point?: number }>()
 function tag(id: number, item: FrozenIssue) {
   const state = !props.points.includes(id) ? ' 已移出' : item.must.includes(id) && !props.brief.released[id] ? ' 必查' : ''
-  return 'F-' + id + state
+  return pointTag(id) + state
 }
 </script>
 

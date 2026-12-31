@@ -59,6 +59,14 @@ class RunFacility(Base):
     cell = Column(Integer, nullable=False)
 
 
+class RunTemporaryPoint(Base):
+    """Negative point IDs live only within one run. Schedules do not decompress archived maps."""
+    __tablename__ = "inspection_run_temporary_points"
+    run_id = Column(String(36), ForeignKey("inspection_runs.id"), primary_key=True)
+    point_id = Column(Integer, primary_key=True)
+    cell = Column(Integer, nullable=False)
+
+
 class InspectionResult(Base):
     __tablename__ = "inspection_results"
     run_id = Column(String(36), ForeignKey("inspection_runs.id"), primary_key=True)

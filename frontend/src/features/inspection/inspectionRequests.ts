@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { accountHeaders, service } from '@/shared/http/client'
 import { runs } from '@/components/dashboard/inspectionHistory'
+import type { Plan, Settings, TemporaryPoint } from '../planning/types'
 import type { Brief } from '../handoff/types'
 import type { PointResult } from '@/components/dashboard/inspectionResults'
 import type { Bounds, Facility, Snapshot } from '@/components/dashboard/facilities'
@@ -8,8 +9,11 @@ import type { ReviewOrder } from '@/components/dashboard/inspectionPlan'
 
 export interface PointInfo { name: string; items: string }
 export interface SavedRun {
-  version: 1 | 2; name: string; snapshot: Snapshot; start: number; points: number[]
+  version: 1 | 2 | 3; name: string; snapshot: Snapshot; start: number; points: number[]
   facilities?: Facility[]
+  planning?: Settings
+  plan?: Plan
+  temporary?: TemporaryPoint[]
   handoff?: Brief
   due: number[]; speed: number; budget: number; classified: boolean
   pointInfo?: Record<number, PointInfo>
@@ -42,9 +46,12 @@ export async function loadInspectionRun(id: string, locked: boolean, signal: Abo
     runs.get<SavedRun>(id, { signal }),
     runs.get<PointResult[]>(id + '/results', { signal }),
   ])
-  if (record.version !== 1 && record.version !== 2) throw new Error('未知任务版本')
+  if (![1, 2, 3].includes(record.version)) throw new Error('未知任务版本')
+  if (record.version === 3 && (!record.plan?.selected || !record.planning || !record.temporary)) {
+    throw new Error('冻结记录不完整，请检查保存版本。')
+  }
   // Replay keeps historical facility coordinates. Only an editable copy needs the live registry.
-  const facilities = record.version === 2 && !locked
+  const facilities = !locked
     ? (await runs.get<Facility[]>('facilities', { signal })).data
     : record.facilities ?? []
   return { record, results, facilities }
