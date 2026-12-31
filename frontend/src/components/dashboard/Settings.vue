@@ -149,7 +149,7 @@ import { ref, onMounted, watch } from 'vue'
 import { useUserStore } from '../../stores/userStore'
 import axios from 'axios'
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000'
+import { accountHeaders, service as API_BASE_URL } from '@/shared/http/client'
 const userStore = useUserStore()
 
 // API设置
@@ -323,7 +323,7 @@ const loadStorageStats = async () => {
   statsLoading.value = true
   try {
     const response = await axios.get(`${API_BASE_URL}/api/user/stats`, {
-      params: { user_id: userStore.user.id }
+      headers: accountHeaders(), params: { user_id: userStore.user.id }
     })
 
     if (response.data.success) {

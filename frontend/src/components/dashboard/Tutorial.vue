@@ -26,51 +26,7 @@
         <!-- 快速开始 -->
         <div v-if="activeSection === 'getting-started'" class="tutorial-section">
           <h3>快速开始</h3>
-          <div class="tutorial-steps">
-            <div class="step">
-              <div class="step-number">1</div>
-              <div class="step-content">
-                <h4>选择地图区域</h4>
-                <p>在交互地图上拖拽、缩放选择目标分析区域。系统自动计算比例尺和区域面积。</p>
-              </div>
-            </div>
-
-            <div class="step">
-              <div class="step-number">2</div>
-              <div class="step-content">
-                <h4>配置 API 密钥</h4>
-                <p>在左侧API配置区域选择服务商（阿里云百炼/DeepSeek/Moonshot），输入API密钥，选择模型，点击"测试连接"验证。</p>
-              </div>
-            </div>
-
-            <div class="step">
-              <div class="step-number">3</div>
-              <div class="step-content">
-                <h4>设置无人机参数</h4>
-                <p>配置巡逻半径、起点块和网格分区数量。系统将根据这些参数规划巡逻路径。</p>
-              </div>
-            </div>
-
-            <div class="step">
-              <div class="step-number">4</div>
-              <div class="step-content">
-                <h4>开始分析</h4>
-                <p>
-                  点击"开始智能分析"按钮，系统将自动分析地形威胁度并生成巡逻路径。分析时间约2-5分钟，具体时间与您设定的分块数量有关。
-                </p>
-              </div>
-            </div>
-
-            <div class="step">
-              <div class="step-number">5</div>
-              <div class="step-content">
-                <h4>查看结果</h4>
-                <p>
-                  在右侧面板中查看热力图、巡逻路径和分析统计信息。可以下载结果并在统计信息板块查看详细信息。
-                </p>
-              </div>
-            </div>
-          </div>
+          <PatrolHelp />
         </div>
 
         <!-- 地图分析 -->
@@ -178,6 +134,7 @@
 </template>
 
 <script setup lang="ts">
+import PatrolHelp from '@/features/field/PatrolHelp.vue'
 import { defineComponent, ref } from 'vue'
 
 const __name__ = 'TutorialPage'

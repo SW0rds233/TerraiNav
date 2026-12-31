@@ -11,6 +11,7 @@ TerraiNav - 地形分析器
 """
 
 import json
+from inspection import pixel_box
 import base64
 import os
 import logging
@@ -173,18 +174,24 @@ class TerrainAnalyzer:
         data = json.loads(content)
         if isinstance(data, list):
             for item in data:
+                if not isinstance(item, dict):
+                    continue
                 item["ID"] = block["id"]
                 item["X坐标"] = block["geo_x"]
                 item["Y坐标"] = block["geo_y"]
         return data
 
+    def observe_cell(self, image, cell_id, prompt, *, quality=95):
+        """Send one crop. Field validation and scoring belong to the calling workflow."""
+        buf = io.BytesIO()
+        image.convert("RGB").save(buf, format="JPEG", quality=quality)
+        block = dict(id=cell_id, geo_x=0, geo_y=0, base64=base64.b64encode(buf.getvalue()).decode("ascii"))
+        return self._call_api(block, prompt)
+
     def classify_land_cover(self, image):
         labels = ("建筑", "道路", "植被", "水域", "裸地", "混合")
-        buf = io.BytesIO()
-        image.save(buf, format="JPEG", quality=90)
-        block = dict(id=1, geo_x=0, geo_y=0, base64=base64.b64encode(buf.getvalue()).decode("ascii"))
         prompt = '识别主要地表覆盖，仅返回 [{"类型":"类别"}]。可选类别为' + "、".join(labels)
-        result = self._call_api(block, prompt)
+        result = self.observe_cell(image, 1, prompt, quality=90)
         if not isinstance(result, list) or len(result) != 1 or result[0].get("类型") not in labels:
             raise ValueError("未取得有效地表类别")
         return result[0]["类型"]
@@ -194,7 +201,8 @@ class TerrainAnalyzer:
         block_id = block["id"]
         try:
             prompt = prompt_template.format(
-                x=block["geo_x"], y=block["geo_y"], s=block["geo_size"]
+                x=block["geo_x"], y=block["geo_y"],
+                w=block.get("geo_width", block["geo_size"]), h=block["geo_size"]
             )
             result = self._call_api(block, prompt)
             return (block_id, result, None)
@@ -210,6 +218,8 @@ class TerrainAnalyzer:
         cols: Optional[int] = None,
         max_workers: Optional[int] = None,
         progress_callback=None,
+        skip_ids=(),
+        scale_y: Optional[float] = None,
     ) -> List[Dict]:
         """并行分析地图
 
@@ -226,16 +236,22 @@ class TerrainAnalyzer:
         """
         # 分割
         if rows and cols:
-            img = Image.open(image_path)
-            img = self._convert_image_to_rgb(img)  # 【优化】使用复用方法
-
+            with Image.open(image_path) as source:
+                img = self._convert_image_to_rgb(source).copy()
             w, h = img.size
-            bw, bh = w // cols, h // rows
+            if w < cols or h < rows:
+                raise ValueError("分块数超过影像像素")
+            sy = scale if scale_y is None else scale_y
+            skip_ids = set(skip_ids)
 
             blocks = []
             for r in range(rows):
                 for c in range(cols):
-                    crop = img.crop((c * bw, r * bh, (c + 1) * bw, (r + 1) * bh))
+                    if r*cols+c+1 in skip_ids:
+                        continue
+                    box = pixel_box(w, h, rows, cols, r, c)
+                    left, top, right, bottom = box
+                    crop = img.crop(box)
                     buf = io.BytesIO()
                     crop.save(buf, format="JPEG", quality=95)
 
@@ -243,11 +259,12 @@ class TerrainAnalyzer:
                         {
                             "id": r * cols + c + 1,
                             "base64": base64.b64encode(buf.getvalue()).decode("utf-8"),
-                            "x": c * bw,
-                            "y": r * bh,
-                            "geo_x": int(c * bw * scale),
-                            "geo_y": int(r * bh * scale),
-                            "geo_size": int(bh * scale),
+                            "x": left,
+                            "y": top,
+                            "geo_x": round(left * scale, 2),
+                            "geo_y": round(top * sy, 2),
+                            "geo_width": round((right-left) * scale, 2),
+                            "geo_size": round((bottom-top) * sy, 2),
                         }
                     )
             logger.info(f"[分割] 分割: {cols}x{rows}={cols * rows}块")
@@ -255,7 +272,7 @@ class TerrainAnalyzer:
             blocks = self.split_image(image_path, scale, block_size)
 
         # 提示词
-        prompt_template = """图片是地图分块，地理范围：X({x}~{x}+{s}米), Y({y}~{y}+{s}米)。
+        prompt_template = """图片是地图分块，地理范围：X({x}~{x}+{w}米), Y({y}~{y}+{h}米)。
 分析该区域地形，**只输出JSON数组**，格式：
 [
     {{
@@ -272,7 +289,7 @@ class TerrainAnalyzer:
     }}
 ]
 要求：只输出JSON，坐标是地图相对坐标(米)。
-坡度仅可以输出数字°（不可以输出未知），高程仅可以输出"数字m"（不可以输出未知）
+没有明确标注或证据时，高程、坡度填 null，不得凭影像猜测数字。
 输出只能在给出的格式中选择，不可输出格式中没有的选项
 仅分析图片整体"""
 
@@ -303,7 +320,12 @@ class TerrainAnalyzer:
                 if error:
                     logger.error(f"[错误] 块{block_id} ({completed}/{total}): {error}")
                 else:
-                    results.extend(result)
+                    if not isinstance(result, list):
+                        continue
+                    # The submitted tile, never model-generated coordinates, owns its ID.
+                    for item in result:
+                        if isinstance(item, dict):
+                            results.append({**item, "ID": block_id})
                     logger.info(f"[完成] 块{block_id} ({completed}/{total})")
 
         logger.info(f"[完成] 共识别 {len(results)} 个区块")

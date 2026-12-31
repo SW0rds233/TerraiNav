@@ -1,0 +1,35 @@
+.field-tabs, .field-filters, .field-links, .field-action, .field-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+.field-tabs { border-bottom: 1px solid #cedce3; margin-bottom: 20px; }
+.field-tabs a { color: #455b70; padding: 10px 12px; border-bottom: 3px solid transparent; text-decoration: none; }
+.field-tabs a[aria-current="page"] { color: #006758; border-bottom-color: currentColor; font-weight: 650; }
+.field-history { color: #173548; line-height: 1.6; font-variant-numeric: tabular-nums; }
+.field-history :is(small, label, .field-note) { color: #4a6273; font-size: 14px; }
+.field-history a, .field-history summary { color: #006758; font-weight: 600; cursor: pointer; }
+.field-history :is(input,select,button) {
+  font: inherit;
+  color: #173548;
+  background: #fff;
+  padding: 7px 12px;
+  border: 1px solid #afc3cf;
+  border-radius: 6px;
+  max-width: 100%;
+}
+.field-history button { cursor: pointer; }
+.field-history button.field-main { background: #006757; border-color: #006757; color: #fff; }
+.field-history button:disabled { opacity: .55; cursor: not-allowed; }
+.field-filters { align-items: end; max-width: 100%; }
+.field-filters label { display: grid; gap: 4px; min-width: 0; max-width: min(100%, 320px); }
+.field-action, .field-entry { justify-content: space-between; padding: 16px 0; }
+.field-entry { border-bottom: 1px solid #d6e0e8; }
+.field-entry p { white-space: pre-wrap; }
+.field-action { padding: 20px; background: #edf6f5; border-radius: 8px; }
+.field-note, .field-group { margin-top: 16px; }
+.field-group > summary { padding: 8px 0; }
+.field-action > div, .field-entry > div:first-child { flex: 1 1 270px; min-width: 0; overflow-wrap: anywhere; }
+.field-history :is(h3, p) { margin: 0; }
+.field-history .field-note { margin-top: 12px; }

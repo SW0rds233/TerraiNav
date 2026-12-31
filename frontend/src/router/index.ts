@@ -1,3 +1,4 @@
+import { returnPath } from '../shared/auth/returnPath'
 import { createRouter, createWebHistory } from 'vue-router'
 
 const routes = [
@@ -33,13 +34,13 @@ const routes = [
         path: 'map-analysis',
         name: 'map-analysis',
         component: () => import('../components/dashboard/InspectionWorkspace.vue'),
-        meta: { title: '地图分析 · 双任务巡查' }
+        meta: { title: '巡查编排', workbench: true }
       },
       {
         path: 'terrain-analysis',
         name: 'terrain-analysis',
         component: () => import('../components/dashboard/MapAnalysis.vue'),
-        meta: { title: '原版地形分析与模型配置' }
+        meta: { title: '地形分析', workbench: true }
       },
       {
         path: 'history',
@@ -68,40 +69,13 @@ const router = createRouter({
   routes
 })
 
-// 【认证守卫】保护 dashboard 路由，未登录自动跳转登录页
-router.beforeEach((to, from, next) => {
-  // 设置页面标题
-  if (to.meta.title) {
-    document.title = `${to.meta.title} - TerraiNav`
-  } else {
-    document.title = 'TerraiNav地形适应无人机巡逻系统'
+router.beforeEach(to => {
+  document.title = to.meta.title ? String(to.meta.title) + ' - TerraiNav' : 'TerraiNav地形适应无人机巡逻系统'
+  const token = localStorage.getItem('terrainav_token')
+  if ((to.matched.some(r => r.name === 'dashboard') || to.meta.requiresAuth) && !token) {
+    return { name:'login', query:{ redirect:returnPath(to.fullPath) } }
   }
-
-  // 检查目标路由是否需要认证
-  const requiresAuth = to.path.startsWith('/dashboard')
-  const isLoginPage = to.path === '/login'
-
-  if (requiresAuth) {
-    const token = localStorage.getItem('terrainav_token')
-    if (!token) {
-      // 未登录 → 重定向到登录页
-      console.log('[路由守卫] 未登录，跳转登录页')
-      next('/login')
-      return
-    }
-  }
-
-  // 已登录用户访问登录页 → 重定向到仪表板
-  if (isLoginPage) {
-    const token = localStorage.getItem('terrainav_token')
-    if (token) {
-      console.log('[路由守卫] 已登录，跳转仪表板')
-      next('/dashboard/map-analysis')
-      return
-    }
-  }
-
-  next()
+  if (to.name === 'login' && token && to.query.reauth !== '1') return returnPath(to.query.redirect)
 })
 
 export default router

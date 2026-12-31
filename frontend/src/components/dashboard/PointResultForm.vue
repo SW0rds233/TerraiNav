@@ -1,46 +1,41 @@
 <template>
-  <form class="result-form" @submit.prevent="submit">
-    <h4>巡查结果回填</h4>
-    <label>巡查结果
-      <select v-model="status" aria-label="巡查结果" required @change="onStatusChange">
-        <option value="" disabled>选择结果</option>
-        <option>已完成</option><option>发现异常</option><option>需复查</option>
-      </select>
+  <form class="tn-stack" @submit.prevent="emit('submit')">
+    <div class="tn-pair">
+      <label>现场处置
+        <select v-model="draft.status" required :disabled="disabled" @change="statusChanged">
+          <option disabled>待核验</option>
+          <option v-if="!anomaly">已完成</option>
+          <option>发现异常</option><option>需复查</option><option>无法核实</option>
+          <option v-if="anomaly">已解决</option>
+        </select>
+      </label>
+      <label>与判读对照
+        <select v-model="draft.verdict" :disabled="disabled">
+          <option>符合</option><option>不符</option><option>未核实</option><option>无判读</option>
+        </select>
+      </label>
+    </div>
+    <label>{{ draft.status === '已解决' ? '处理依据' : '现场情况' }}
+      <textarea v-model="draft.note" rows="2" maxlength="2000" :disabled="disabled"
+        :required="draft.status !== '已完成'" placeholder="记录所见、处理措施或无法核实的原因" />
     </label>
-    <label>结果备注<textarea v-model="note" rows="2" maxlength="2000" /></label>
-    <label>复查日期<input type="date" v-model="reviewDate" :required="status === '需复查'" /></label>
-    <button :disabled="saving || !changed">{{ saving ? '正在保存…' : '保存回填' }}</button>
-    <small v-if="saved && !changed" role="status">已保存</small>
-    <p v-if="error" role="alert">{{ error }}</p>
+    <label v-if="draft.status !== '已解决'">复查日期{{ draft.status === '需复查' ? ' · 必填' : ' · 选填' }}
+      <input type="date" v-model="draft.reviewDate" :required="draft.status === '需复查'" :disabled="disabled">
+    </label>
+    <small class="tn-muted" v-if="draft.reviewDate">到期后进入复查队列。每个事项需单独保存。</small>
+    <button class="tn-primary" :disabled="disabled || !ready || draft.status === '待核验'">保存这项核验</button>
   </form>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import type { PointResult } from './inspectionResults'
-const props = defineProps<{ point: number; saved?: PointResult; saving: boolean; error: string }>()
-const emit = defineEmits<{ submit: [value: PointResult] }>()
-const status = ref<PointResult['status'] | ''>('')
-const note = ref(''), reviewDate = ref('')
-watch(() => props.saved, result => {
-  status.value = result?.status ?? ''
-  note.value = result?.note ?? ''
-  reviewDate.value = result?.reviewDate ?? ''
-}, { immediate: true })
-const changed = computed(() => !!status.value && (status.value !== props.saved?.status ||
-  note.value !== props.saved?.note || reviewDate.value !== props.saved?.reviewDate))
-function onStatusChange() {
-  if (status.value === '已完成') reviewDate.value = ''
-}
-function submit() {
-  if (status.value && !props.saving) emit('submit', { point: props.point, status: status.value,
-    note: note.value, reviewDate: reviewDate.value, revision: props.saved?.revision ?? 0 })
+import type { Check } from '@/features/field/types'
+const draft = defineModel<Check>({ required:true })
+const props = defineProps<{ disabled: boolean; anomaly: boolean; ready: boolean; previous: Check }>()
+const emit = defineEmits<{submit: []}>()
+function statusChanged() {
+  if (draft.value.status === '已解决' && props.previous.status !== '已解决' && draft.value.note === props.previous.note) {
+    draft.value.note = ''
+  }
+  if (draft.value.status === '已解决' || draft.value.status === '已完成') draft.value.reviewDate = ''
 }
 </script>
-
-<style scoped>
-.result-form { border-top: 1px solid #cbd7de; margin-top: .6rem; }
-label { display: grid; gap: .2rem; margin: .35rem 0; }
-input, select, textarea, button { padding: .35rem; font: inherit; }
-small { margin-left: .5rem; }
-</style>

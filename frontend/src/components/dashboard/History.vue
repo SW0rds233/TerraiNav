@@ -1,37 +1,13 @@
 <template>
   <div class="history-page">
-    <div class="page-header">
-      <h2>历史记录</h2>
-      <p>查看所有已完成的巡逻分析任务</p>
-    </div>
-
-    <section class="history-content">
-      <section v-if="!runError && !runLoading" aria-label="到期复查清单">
-        <h3>到期复查清单</h3>
-        <p v-if="!dueReviews.length">暂无已到期的回填预约。</p>
-        <ul v-else>
-          <li v-for="r in dueReviews" :key="r.run + ':' + r.point">
-            <router-link :to="{name:'map-analysis',query:{run:r.run,point:r.point}}">
-              {{ r.name || '检查点' }}（{{ r.point }}号格）</router-link>
-            · {{ r.task }} · {{ r.reviewDate }}
-          </li>
-        </ul>
-      </section>
-      <h3>双任务巡查</h3>
-      <p v-if="runError">{{ runError }} <button class="btn" @click="loadRuns">重试</button></p>
-      <p v-else-if="runLoading">加载中…</p>
-      <p v-else-if="!savedRuns.length">暂无已保存的双任务巡查。</p>
-      <article v-for="r in savedRuns" :key="r.id" class="history-item">
-        <div class="history-info"><h3>{{ r.name }}</h3><p>{{ formatTime(r.created) }}</p>
-          <div class="history-actions">
-            <router-link class="btn" :to="{name:'map-analysis',query:{run:r.id}}">打开记录</router-link>
-            <router-link class="btn" :to="{name:'map-analysis',query:{copy:r.id}}">复制并调整</router-link>
-          </div>
-        </div>
-      </article>
-    </section>
-    <div class="history-content">
-      <h3>原版分析记录</h3>
+    <nav class="field-tabs" aria-label="历史类别">
+      <router-link v-for="t in tabs" :key="t.id" :to="{ name:'history', query:{ tab:t.id } }"
+        :aria-current="tab === t.id ? 'page' : 'false'">{{ t.title }}</router-link>
+    </nav>
+    <FacilityArchive v-if="tab === 'facility'" />
+    <InspectionHistory v-else-if="tab !== 'terrain'" :show-queue="tab === 'queue'" />
+    <div v-else class="history-content">
+      <h3>地形分析记录</h3>
       <div v-if="loading" class="loading-state">
         <p>加载中...</p>
       </div>
@@ -56,10 +32,14 @@
             <p class="history-desc">{{ task.description || '无描述' }}</p>
 
             <div class="history-actions">
+              <router-link class="btn" v-if="task.report_url === '/api/history/' + task.id + '/terrain'"
+                :to="{ name: 'terrain-analysis', query: { report: task.id } }">查看判读依据</router-link>
+              <router-link class="btn" v-if="task.report_url === '/api/history/' + task.id + '/terrain'"
+                :to="{ name: 'terrain-analysis', query: { report: task.id, review: '1' } }">人工复核</router-link>
               <button class="btn" @click="toggleDetail(task)">
                 {{ expandedTaskId === task.id ? '收起详情' : '查看详情' }}
               </button>
-              <button class="btn" @click="downloadReport(task)" :disabled="!task.route_url || !task.input_image_url">
+              <button class="btn" @click="downloadReport(task)" :disabled="!task.route_url">
                 下载路线图
               </button>
               <button class="btn btn-danger" @click="deleteHistory(task)" :disabled="deleting === task.id">
@@ -81,38 +61,34 @@
               <div class="detail-row">
                 <span>巡逻路线：</span>
                 <span class="path-desc">{{ task.description || '无数据' }}</span>
+                <span v-if="task.report_url !== '/api/history/' + task.id + '/terrain'">旧记录未保存逐格依据，只能查看原有结果。</span>
               </div>
 
-              <!-- 叠加图：原始地图 + 路线图透明叠放 -->
-              <div v-if="task.route_url && task.input_image_url" class="overlay-section">
-                <div class="overlay-controls">
-                  <label>路线图透明度：</label>
-                  <input
-                    type="range"
-                    v-model="overlayOpacity"
-                    min="0"
-                    max="100"
-                    step="1"
-                    class="opacity-slider"
-                  />
-                  <span>{{ overlayOpacity }}%</span>
+              <div v-if="task.input_image_url && task.input_image_url !== task.heatmap_url" class="overlay-section">
+                <div v-if="task.heatmap_url" class="overlay-controls">
+                  <label>热图不透明度
+                    <input type="range" v-model.number="heatOpacity" min="0" max="100" class="opacity-slider" />
+                    {{ heatOpacity }}%
+                  </label>
+                </div>
+                <div v-if="task.route_url" class="overlay-controls">
+                  <label>路线不透明度
+                    <input type="range" v-model.number="overlayOpacity" min="0" max="100" class="opacity-slider" />
+                    {{ overlayOpacity }}%
+                  </label>
                 </div>
                 <div class="overlay-container">
-                  <img
-                    :src="getImageUrl(task.input_image_url)"
-                    class="base-img"
-                    @error="onImageError"
-                  />
-                  <img
-                    :src="getImageUrl(task.route_url)"
-                    class="overlay-img"
-                    :style="{ opacity: overlayOpacity / 100 }"
-                    @error="onImageError"
-                  />
+                  <img :src="getImageUrl(task.input_image_url)" class="base-img" alt="分析原图" @error="onImageError" />
+                  <img v-if="task.heatmap_url" :src="getImageUrl(task.heatmap_url)" class="overlay-img"
+                    :style="{ opacity: heatOpacity / 100 }" alt="热图" @error="onImageError" />
+                  <img v-if="task.route_url" :src="getImageUrl(task.route_url)" class="overlay-img"
+                    :style="{ opacity: overlayOpacity / 100 }" alt="规划路线" @error="onImageError" />
                 </div>
               </div>
               <div v-else class="img-group">
-                <p class="no-overlay-hint">缺少原始地图或路线图，无法显示叠加效果</p>
+                <p>旧记录缺少独立原图，无法核对配准。下方为保存时的导出图。</p>
+                <img v-if="task.route_url || task.heatmap_url" :src="getImageUrl(task.route_url || task.heatmap_url)"
+                  alt="历史导出图" @error="onImageError" />
               </div>
             </div>
           </div>
@@ -123,28 +99,22 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
+import { ref, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import FacilityArchive from '@/features/field/FacilityArchive.vue'
+import InspectionHistory from '@/features/field/InspectionHistory.vue'
+import { requestError } from './inspectionHistory'
+import '@/features/field/history.css'
 import { useUserStore } from '../../stores/userStore'
 import axios from 'axios'
-import { runs, requestError } from './inspectionHistory'
-import { useInspectionDay } from './inspectionResults'
-
-const today = useInspectionDay()
-const scheduled = ref<{run:string; task:string; point:number; name:string; reviewDate:string}[]>([])
-const dueReviews = computed(() => scheduled.value.filter(r => r.reviewDate <= today.value))
-const savedRuns = ref<{id:string; name:string; created:string}[]>([])
-const runError = ref(''), runLoading = ref(true)
-async function loadRuns() {
-  runLoading.value = true
-  runError.value = ''
-  try {
-    const [list, reviews] = await Promise.all([runs.get(''), runs.get('scheduled')])
-    savedRuns.value = list.data
-    scheduled.value = reviews.data
-  }
-  catch (err) { runError.value = requestError(err) }
-  finally { runLoading.value = false }
-}
+import { isReportPath, useReportMedia } from '@/shared/http/useReportMedia'
+import { accountHeaders, readReportFile, service as API_BASE_URL } from '@/shared/http/client'
+const tabs = [
+  { id:'queue', title:'今日队列' }, { id:'runs', title:'巡查任务' },
+  { id:'facility', title:'设施档案' }, { id:'terrain', title:'地形分析' },
+]
+const query = useRoute().query
+const tab = query.facility ? 'facility' : tabs.find(t => t.id === query.tab)?.id ?? 'queue'
 
 interface HistoryTask {
   id: number
@@ -182,7 +152,6 @@ interface AxiosError {
   }
 }
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000'
 const userStore = useUserStore()
 
 const historyTasks = ref<HistoryTask[]>([])
@@ -190,14 +159,20 @@ const loading = ref(false)
 const error = ref('')
 const expandedTaskId = ref<number | null>(null)
 const deleting = ref<number | null>(null)
-const overlayOpacity = ref(50)
+const heatOpacity = ref(60)
+const overlayOpacity = ref(100)
 
 onMounted(() => {
-  loadRuns()
-  loadHistories()
+  if (tab === 'terrain') void loadHistories()
 })
 
+const reportFile = useReportMedia(() => historyTasks.value.flatMap(task =>
+  expandedTaskId.value === task.id
+    ? [task.input_image_url, task.route_url, task.heatmap_url]
+    : [task.input_image_url]), readReportFile)
+
 const getImageUrl = (url: string) => {
+  if (isReportPath(url)) return reportFile(url)
   if (!url) return '/pictures/background1.jpg'
 
   if (url.startsWith('/static/')) {
@@ -235,6 +210,7 @@ const loadHistories = async () => {
 
   try {
     const response = await axios.get(`${API_BASE_URL}/api/history`, {
+      headers: accountHeaders(),
       params: {
         user_id: userStore.user.id,
         limit: 20
@@ -260,8 +236,7 @@ const loadHistories = async () => {
     }
   } catch (err) {
     console.error('加载历史记录失败:', err)
-    const axiosError = err as AxiosError
-    error.value = axiosError?.response?.data?.error || (err as Error).message || '加载失败'
+    error.value = requestError(err)
   } finally {
     loading.value = false
   }
@@ -272,7 +247,8 @@ const toggleDetail = (task: HistoryTask) => {
     expandedTaskId.value = null
   } else {
     expandedTaskId.value = task.id
-    overlayOpacity.value = 50
+    heatOpacity.value = 60
+    overlayOpacity.value = 100
   }
 }
 
@@ -281,12 +257,24 @@ const formatTime = (time: string) => {
   return new Date(time).toLocaleString('zh-CN')
 }
 
-const downloadReport = (task: HistoryTask) => {
-  if (!task.route_url || !task.input_image_url) {
-    alert('该任务缺少路线图或原始地图')
+const downloadReport = async (task: HistoryTask) => {
+  if (!task.route_url) {
+    alert('该任务缺少路线图')
     return
   }
-  window.open(getImageUrl(task.route_url), '_blank')
+  if (isReportPath(task.route_url)) {
+    try {
+      const cached = reportFile(task.route_url)
+      const link = document.createElement('a')
+      link.href = cached ?? URL.createObjectURL(await readReportFile(task.route_url, new AbortController().signal))
+      link.download = task.task_name + '-路线图.png'
+      link.click()
+      if (!cached) setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    } catch { alert('路线图不可用，请检查登录状态和归档文件。') }
+    return
+  }
+  const url = getImageUrl(task.route_url)
+  if (url && /^(https?:|data:image\/|\/)/.test(url)) window.open(url, '_blank', 'noopener')
 }
 
 const deleteHistory = async (task: HistoryTask) => {
@@ -294,7 +282,7 @@ const deleteHistory = async (task: HistoryTask) => {
 
   deleting.value = task.id
   try {
-    const response = await axios.delete(`${API_BASE_URL}/api/history/${task.id}`)
+    const response = await axios.delete(`${API_BASE_URL}/api/history/${task.id}`, { headers: accountHeaders() })
     if (response.data.success) {
       historyTasks.value = historyTasks.value.filter((h) => h.id !== task.id)
       if (expandedTaskId.value === task.id) {
@@ -316,23 +304,6 @@ const deleteHistory = async (task: HistoryTask) => {
 <style scoped>
 .history-page {
   padding: 1rem;
-}
-
-.page-header {
-  margin-bottom: 2rem;
-  padding-bottom: 1rem;
-  border-bottom: 1px solid #e5e7eb;
-}
-
-.page-header h2 {
-  font-size: 1.8rem;
-  color: #1a2980;
-  margin-bottom: 0.5rem;
-}
-
-.page-header p {
-  color: #6b7280;
-  font-size: 1rem;
 }
 
 .history-content {
@@ -493,11 +464,6 @@ const deleteHistory = async (task: HistoryTask) => {
 
 .overlay-img {
   pointer-events: none;
-}
-
-.no-overlay-hint {
-  color: #9ca3af;
-  font-size: 0.85rem;
 }
 
 .img-group {

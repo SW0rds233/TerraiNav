@@ -1,218 +1,168 @@
 <template>
-  <!-- 空状态 - 引导文案 -->
-  <div v-if="!hasResult && analysisProgress.status !== 'running' && analysisProgress.status !== 'pending'" class="empty-state">
-    <div class="empty-icon">
-      <svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7"/><line x1="16" y1="5" x2="22" y2="5"/><line x1="19" y1="2" x2="19" y2="8"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
-      </svg>
+  <header class="tn-section tn-stack">
+    <div class="tn-line">
+      <h2>{{ result.local?.layers[selected.id] ? '父格' : '格' }} {{ code(selected.id) }} · {{ selected.cover || (relief ? '坡度' : '待核查') }}</h2>
+      <span class="tn-muted">{{ copyLabel || meta.label }}</span>
     </div>
-    <p class="empty-title">暂无分析结果</p>
-    <p class="empty-desc">在地图中选定区域并设置网格参数后，<br/>点击左侧"开始智能分析"即可查看威胁评估数据</p>
+    <div class="tn-segments review-tabs" role="group" aria-label="分块与判读依据">
+      <button :aria-pressed="tab === 'detail'" @click="tab = 'detail'">本格依据</button>
+      <button :aria-pressed="tab === 'queue'" @click="tab = 'queue'">{{ result.local?.stats ? '父格补查' : '补查' }} {{ queue.length }}</button>
+      <button :aria-pressed="tab === 'all'" @click="tab = 'all'">{{ result.local?.stats ? '父格清单' : '清单' }} {{ result.cells.length }}</button>
+    </div>
+  </header>
+  <div v-if="reviewing" v-show="tab === 'detail'" class="tn-review-host"><slot /></div>
+  <div ref="scroll" v-show="!reviewing || tab !== 'detail'" class="tn-scroll">
+    <template v-if="tab === 'detail'">
+      <section class="tn-section tn-stack">
+        <div class="tn-cell-summary">
+          <div v-if="selected.image_digest" class="tn-crop" :style="cropStyle" role="img" aria-label="本格原图裁切" />
+          <div v-else class="tn-crop no-image">缺图</div>
+          <div>
+            <small>待核查分 · {{ selected.id === start ? '起点' : reason ? '候选点' : '格 ' + code(selected.id) }}</small>
+            <div><b class="tn-score">{{ score(selected) }}</b><small v-if="selected.score != null"> / 100</small></div>
+            <strong :style="{ color: qualityTypes[selected.quality].color }">{{ qualityTypes[selected.quality].label }}</strong>
+          </div>
+        </div>
+        <p :class="selected.score == null ? 'tn-amber' : 'tn-muted'">{{ selected.recommendation }}</p>
+        <button class="tn-outline" :disabled="saving || retrying !== null" @click="emit('review')">
+          {{ result.local?.layers[selected.id] ? '已采用子格 · ' : '' }}{{ copyLabel ? copyLabel + ' · 继续复核' : '人工复核' }}
+        </button>
+        <template v-if="!archived && actions.length">
+          <small v-if="actions.includes('model')" class="tn-muted">重试将发送本格完整裁图，只更新失败字段，保留原判读和拒判。</small>
+          <small v-if="actions.includes('dem')" class="tn-muted">补高程不调用模型。</small>
+          <button v-for="action in actions" :key="action" class="tn-primary"
+            :disabled="retrying !== null || saving" @click="emit('retry', selected, action)">
+            {{ retryLabels[action] }}
+          </button>
+        </template>
+        <div class="tn-pair">
+          <button class="tn-outline" @click="emit('focus', selected)"><DeskIcon name="search" />放大查看</button>
+          <button class="tn-outline" @click="emit('home')"><DeskIcon name="area" />返回全局</button>
+        </div>
+      </section>
+      <EvidenceChecks v-if="!reviewing" :cell="selected.id" />
+      <section class="tn-section tn-stack">
+        <div class="tn-line"><h3>分项依据</h3><small>{{ selected.score == null ? '未评分，不参与选点' : '候选门槛 ≥ ' + meta.threshold + ' 分' }}</small></div>
+        <div class="fact" v-for="f in facts" :key="f.key">
+          <div class="tn-line">
+            <span>{{ f.label }}{{ f.locked ? ' · 已锁' : '' }}</span>
+            <strong :class="{ 'tn-amber': f.status !== 'success' }">{{ value(f) }}
+              <span class="tn-mint" v-if="f.points != null"> +{{ f.points }} / {{ f.maximum }}</span>
+            </strong>
+          </div>
+          <p class="tn-muted">{{ f.reason || f.evidence }}</p>
+          <small v-if="f.review">{{ f.source }} · {{ f.review.origin }} · v{{ f.review.revision }}</small>
+          <small v-if="f.samples_m">西 {{ f.samples_m.west }} · 东 {{ f.samples_m.east }} · 北 {{ f.samples_m.north }} · 南 {{ f.samples_m.south }} m</small>
+        </div>
+        <p class="tn-muted">{{ relief ? '坡度按 40° 折算为 100 分，超过 40° 封顶。' : '主类与两项线索均须有依据。高程和坡度仅供参考。' }}分值仅用于初查排序。</p>
+        <p v-if="reason" class="tn-mint">{{ reason }}</p>
+      </section>
+      <details class="tn-section" :key="selected.id">
+        <summary>原始判读 v{{ result.revision }}{{ copyLabel ? ' · ' + copyLabel : '' }}</summary>
+        <div class="tn-stack tn-muted">
+          <div>
+            <p>{{ meta.source }} · z{{ meta.zoom }}</p>
+            <p>格心 {{ selected.center[0].toFixed(6) }}, {{ selected.center[1].toFixed(6) }}</p>
+            <p>像素窗口 {{ selected.pixel_window.join(' / ') }}</p>
+            <p>取图时间 {{ new Date(selected.captured_at).toLocaleString() }}</p>
+            <p v-if="!relief">影像拍摄时间 {{ meta.imagery_date || '未知' }}</p>
+            <p v-if="selected.image_digest">图像指纹 {{ selected.image_digest.slice(0, 16) }}…</p>
+          </div>
+          <div>
+            <p>高程来源 {{ meta.dem_source }} · {{ meta.dem_sample_m }} m</p>
+            <p v-if="!relief">{{ meta.model }} · {{ meta.prompt_version }}</p>
+            <p>{{ relief ? '仅计算高程，未调用视觉模型。' : '全区模型判读有效 ' + meta.model_counts.success + ' 格，拒判 ' + meta.model_counts.abstained + ' 格，失败 ' + meta.model_counts.failed + ' 格，未请求 ' + meta.model_counts.not_requested + ' 格。' }}</p>
+            <p>{{ meta.version }} · 本格更新于 v{{ selected.observation_revision }}</p>
+          </div>
+        </div>
+      </details>
+    </template>
+    <template v-else>
+      <div v-if="tab === 'all'" class="tn-line tn-section">
+        <h3>{{ result.local?.stats ? '父格依据 · 子格另列' : '按核查分排序' }}</h3>
+        <button @click="onlyKeys = !onlyKeys">{{ onlyKeys ? '查看全部' : '只看候选点' }}</button>
+      </div>
+      <p v-else class="tn-section tn-muted">{{ queue.length ? '先列出未评分分块，再列出辅助资料不全的分块。' : '当前没有需要补查的分块。' }}</p>
+      <p class="tn-section tn-muted" v-if="tab === 'all' && !entries.length">本次没有达到条件的候选点。</p>
+      <ul class="tn-list">
+        <li v-for="cell in entries" :key="cell.id">
+          <button :aria-pressed="cell.id === selected.id" @click="tab = 'detail'; emit('select', cell)">
+            <span class="tn-order">{{ code(cell.id) }}</span>
+            <span class="tn-identity">
+              <strong>{{ result.local?.layers[cell.id] ? '已细分 · ' : '' }}{{ cell.cover || (relief ? '坡度' : '未分类') }} · {{ qualityTypes[cell.quality].label }}</strong>
+              <small>{{ must.includes(cell.id) ? '必查 · ' : '' }}{{ unresolved.includes(cell.id) ? '待核实 · ' : '' }}{{ tab === 'queue' ? cell.facts.find(f => f.status === 'failed' || f.status === 'abstained')?.reason || cell.missing
+                : cell.id === start ? '起点' : keys.has(cell.id) ? '候选巡查点' : '第 ' + (cell.row + 1) + ' 行 ' + (cell.col + 1) + ' 列' }}</small>
+            </span>
+            <strong :class="{ 'tn-amber': cell.missing }">{{ score(cell) }}</strong>
+          </button>
+        </li>
+      </ul>
+    </template>
   </div>
-
-  <!-- 结果统计信息 -->
-  <div v-if="stats" class="stats-card">
-    <h3>分析统计</h3>
-    <div class="stats-grid">
-      <div class="stat-item">
-        <div class="stat-icon"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></div>
-        <div class="stat-content"><span class="stat-label">最高威胁度</span><span class="stat-value">{{ stats.maxThreat }}</span></div>
-      </div>
-      <div class="stat-item">
-        <div class="stat-icon"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></div>
-        <div class="stat-content"><span class="stat-label">平均威胁度</span><span class="stat-value">{{ stats.avgThreat }}</span></div>
-      </div>
-      <div class="stat-item">
-        <div class="stat-icon"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></div>
-        <div class="stat-content"><span class="stat-label">分析用时</span><span class="stat-value">{{ stats.time }} s</span></div>
-      </div>
-      <div class="stat-item" v-if="stats.pathLength">
-        <div class="stat-icon"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></div>
-        <div class="stat-content"><span class="stat-label">路径长度</span><span class="stat-value">{{ stats.pathLength }}</span></div>
-      </div>
+  <footer v-show="!reviewing || tab !== 'detail'" class="tn-section tn-stack">
+    <p class="tn-muted" role="status">候选 {{ keys.size }} 处 · {{ retrying ? '正在补查格 ' + code(retrying) : saved }}</p>
+    <button v-if="archiveFailed" class="tn-outline" :disabled="saving || retrying !== null" @click="emit('archive')">重新保存本版</button>
+    <div class="tn-pair">
+      <button class="tn-outline" @click="emit('route')">路线与导出</button>
+      <button class="tn-primary" :disabled="!canReview" @click="emit('candidates')">审阅候选</button>
     </div>
-    <div class="result-actions" v-if="stats">
-      <button class="action-btn" @click="$emit('show-path-details')">查看详细坐标</button>
-      <button class="action-btn" @click="$emit('download-image', 'heatmap')">下载热力图</button>
-      <button class="action-btn" @click="$emit('download-image', 'path')">下载路径图</button>
-    </div>
-  </div>
-
-  <!-- 高威胁巡逻建议点表格 -->
-  <div class="threat-points-card">
-    <div class="threat-header">
-      <h3>高威胁巡逻建议点</h3>
-      <span v-if="threatPoints.length > 0" class="threat-count">共 {{ threatPoints.length }} 个建议点</span>
-      <span v-else class="threat-count no-data">等待分析结果</span>
-    </div>
-    <div v-if="threatPoints.length > 0" class="threat-points-table">
-      <table>
-        <thead><tr><th>排序</th><th>所属区块</th><th>威胁度</th><th>图上坐标</th><th>威胁原因分析</th></tr></thead>
-        <tbody>
-          <tr v-for="point in threatPoints" :key="point.id" :class="getRowClass(point.threatScore)">
-            <td class="rank-cell"><span class="rank-badge" :class="getThreatColorClass(point.threatScore)">{{ point.rank }}</span></td>
-            <td class="block-cell"><span class="block-badge">{{ point.block }}</span></td>
-            <td class="threat-score-cell">
-              <div class="score-bar-wrap">
-                <div class="score-bar" :style="scoreBarStyle(point.threatScore)">
-                  <div class="score-bar-fill" :class="getThreatColorClass(point.threatScore)" :style="{ width: Math.min(point.threatScore, 100) + '%' }"></div>
-                </div>
-                <span class="score-number" :class="getThreatColorClass(point.threatScore)">{{ point.threatScore.toFixed(1) }}</span>
-              </div>
-            </td>
-            <td class="coordinate-cell"><span class="coordinate">{{ point.coordinate }}</span></td>
-            <td class="reason-cell">
-              <div class="reason-wrap" @click="toggleReason(point.id)">
-                <span v-if="!expandedReasons.has(point.id)" class="reason-preview">{{ point.reason.slice(0, 40) }}{{ point.reason.length > 40 ? '...' : '' }}</span>
-                <span v-else class="reason-full">{{ point.reason }}</span>
-                <span v-if="point.reason.length > 40" class="reason-toggle">{{ expandedReasons.has(point.id) ? '收起' : '展开' }}</span>
-              </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <div v-else class="no-data-section">
-      <div class="no-data-placeholder">
-        <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="1.5"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <p>暂无高威胁巡逻建议点</p>
-      </div>
-    </div>
-  </div>
+  </footer>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive } from 'vue'
-
-interface ThreatPoint {
-  id: number
-  rank: number
-  block: string
-  threatScore: number
-  coordinate: string
-  location: string
-  description: string
-  reason: string
-}
-
-interface Stats {
-  pathLength: string
-  maxThreat: string
-  avgThreat: string
-  time: string
-}
-
+import EvidenceChecks from '@/features/field/EvidenceChecks.vue'
+import { computed, ref, watch } from 'vue'
+import DeskIcon from './DeskIcon.vue'
+import { reviewQueue, retryActions, qualityTypes, type Retry, type AnalyzedCell, type Fact, type TerrainResult } from './terrainGrid'
 const props = defineProps<{
-  stats: Stats | null
-  threatPoints: ThreatPoint[]
-  analysisProgress: { status: string }
+  original: string; result: TerrainResult; selected: AnalyzedCell; start: number; saved: string
+  canReview: boolean; reviewing: boolean; copyLabel: string; must: number[]; unresolved: number[]
+  archived: boolean; archiveFailed: boolean; retrying: number | null; saving: boolean
 }>()
-
-defineEmits<{
-  'download-image': [type: 'heatmap' | 'path']
-  'show-path-details': []
+const emit = defineEmits<{
+  select: [cell: AnalyzedCell]; focus: [cell: AnalyzedCell]; retry: [cell: AnalyzedCell, action: Retry]; home: []; route: []; archive: []; review: []; candidates: []
 }>()
-
-const hasResult = computed(() => props.stats !== null)
-const expandedReasons = reactive(new Set<number>())
-
-function toggleReason(id: number) {
-  if (expandedReasons.has(id)) expandedReasons.delete(id)
-  else expandedReasons.add(id)
+const code = (id: number) => String(id).padStart(2, '0')
+const score = (cell: AnalyzedCell) => cell.score?.toFixed(1).replace(/\.0$/, '') ?? '—'
+const actions = computed(() => retryActions(props.selected))
+const retryLabels = { image: '补取本格影像并判读', model: '重试本格判读', dem: '补取本格高程' }
+const tab = ref<'detail' | 'all' | 'queue'>('detail')
+const scroll = ref<HTMLElement>()
+function showDetail() {
+  tab.value = 'detail'
+  scroll.value?.scrollTo(0, 0)
 }
-
-function scoreBarStyle(_score: number) {
-  return {} // CSS handles the bar via child element width
+defineExpose({ showDetail })
+watch(tab, () => scroll.value?.scrollTo(0, 0))
+const meta = computed(() => props.result.evidence)
+const relief = computed(() => meta.value.profile === 'relief')
+const facts = computed(() => props.selected.facts.filter(f => !relief.value || f.key === 'elevation' || f.key === 'slope'))
+const queue = computed(() => reviewQueue(props.result))
+const onlyKeys = ref(false)
+const keys = computed(() => new Set(props.result.patrol_points.map(p => p.cell_id)))
+const reason = computed(() => props.result.patrol_points.find(p => p.cell_id === props.selected.id)?.threat_reason)
+const entries = computed(() => tab.value === 'queue' ? queue.value : props.result.cells
+  .filter(c => !onlyKeys.value || keys.value.has(c.id)).sort((a, b) => (b.score ?? -1) - (a.score ?? -1)))
+function value(f: Fact) {
+  if (f.status !== 'success') return { abstained: '拒判', not_requested: '未请求', failed: '失败' }[f.status]
+  if (typeof f.value === 'number') return f.value.toFixed(1) + (f.key === 'slope' ? '°' : ' m')
+  return f.secondary ? f.value + ' / ' + f.secondary : f.value
 }
-
-function getThreatColorClass(score: number) {
-  if (score >= 75) return 'score-red'
-  if (score >= 60) return 'score-yellow'
-  if (score >= 40) return 'score-green'
-  return 'score-default'
-}
-
-function getRowClass(score: number) {
-  if (score >= 75) return 'high-threat-row'
-  if (score >= 60) return 'medium-threat-row'
-  if (score >= 40) return 'low-threat-row'
-  return ''
-}
+const cropStyle = computed(() => {
+  const { rows, cols, image_size: [w, h] } = props.result
+  const { row, col } = props.selected
+  return { backgroundImage: props.original ? 'url("' + props.original + '")' : 'none',
+    backgroundSize: cols * 100 + '% ' + rows * 100 + '%',
+    backgroundPosition: col * 100 / Math.max(1, cols - 1) + '% ' + row * 100 / Math.max(1, rows - 1) + '%',
+    aspectRatio: String(w * rows / (h * cols)) }
+})
 </script>
 
+
 <style scoped>
-.empty-state {
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  padding: 2rem 1rem; text-align: center;
-  background: white; border-radius: 12px; border: 1px solid #e5e7eb;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.04);
-  min-height: 140px;
-}
-.empty-icon { margin-bottom: 0.75rem; opacity: 0.6; }
-.empty-title { font-size: 0.95rem; color: #475569; font-weight: 600; margin-bottom: 0.3rem; }
-.empty-desc { font-size: 0.8rem; color: #94a3b8; line-height: 1.5; margin: 0; }
-
-.stats-card {
-  background: white; border-radius: 12px; padding: 0.9rem 1.25rem;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.04); border: 1px solid #e5e7eb; margin-bottom: 0.75rem;
-}
-.stats-card h3 { font-size: 0.9rem; color: #334155; margin-bottom: 0.5rem; font-weight: 600; }
-.stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.5rem; }
-.stat-item { display: flex; align-items: center; gap: 0.5rem; padding: 0.4rem 0.6rem; background: #f8fafc; border-radius: 6px; }
-.stat-icon { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; background: #eef2ff; border-radius: 6px; color: #4f46e5; flex-shrink: 0; }
-.stat-icon svg { width: 16px; height: 16px; }
-.stat-label { display: block; font-size: 0.7rem; color: #64748b; }
-.stat-value { font-size: 1rem; font-weight: 600; color: #0f172a; }
-.result-actions { margin-top: 0.5rem; display: flex; gap: 0.35rem; flex-wrap: wrap; }
-.action-btn { padding: 0.35rem 0.7rem; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 5px; cursor: pointer; font-size: 0.75rem; color: #475569; transition: background 0.15s; }
-.action-btn:hover { background: #e2e8f0; }
-
-.threat-points-card {
-  background: white; border-radius: 12px; padding: 0.9rem 1.25rem;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.04); border: 1px solid #e5e7eb;
-}
-.threat-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem; }
-.threat-header h3 { font-size: 0.9rem; color: #334155; font-weight: 600; }
-.threat-count { font-size: 0.75rem; color: #64748b; }
-.threat-count.no-data { color: #94a3b8; }
-.threat-points-table { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; }
-th { text-align: left; padding: 0.4rem 0.5rem; font-size: 0.72rem; color: #64748b; border-bottom: 2px solid #e5e7eb; font-weight: 600; text-transform: uppercase; letter-spacing: 0.025em; }
-td { padding: 0.35rem 0.5rem; font-size: 0.8rem; border-bottom: 1px solid #f1f5f9; }
-.rank-badge { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; border-radius: 50%; font-size: 0.7rem; font-weight: 600; color: white; }
-.rank-badge.score-red { background: #ef4444; }
-.rank-badge.score-yellow { background: #f59e0b; }
-.rank-badge.score-green { background: #10b981; }
-.rank-badge.score-default { background: #94a3b8; }
-.block-badge { padding: 0.15rem 0.4rem; background: #eff6ff; color: #2563eb; border-radius: 4px; font-size: 0.72rem; font-weight: 500; }
-
-/* 威胁分数进度条 */
-.score-bar-wrap { display: flex; align-items: center; gap: 0.4rem; min-width: 100px; }
-.score-bar { flex: 1; height: 6px; background: #e5e7eb; border-radius: 3px; overflow: hidden; }
-.score-bar-fill { height: 100%; border-radius: 3px; transition: width 0.3s; }
-.score-bar-fill.score-red { background: #ef4444; }
-.score-bar-fill.score-yellow { background: #f59e0b; }
-.score-bar-fill.score-green { background: #10b981; }
-.score-bar-fill.score-default { background: #94a3b8; }
-.score-number { font-weight: 700; font-size: 0.85rem; min-width: 40px; text-align: right; }
-.score-number.score-red { color: #ef4444; }
-.score-number.score-yellow { color: #d97706; }
-.score-number.score-green { color: #059669; }
-.score-number.score-default { color: #64748b; }
-
-/* 原因展开 */
-.reason-wrap { cursor: pointer; font-size: 0.78rem; color: #475569; line-height: 1.4; }
-.reason-preview { color: #475569; }
-.reason-full { color: #1e293b; display: block; white-space: pre-wrap; word-break: break-all; }
-.reason-toggle { color: #4a6cf7; font-weight: 500; font-size: 0.72rem; margin-left: 0.3rem; white-space: nowrap; }
-.reason-toggle:hover { text-decoration: underline; }
-.threat-score { font-weight: 600; }
-.coordinate { font-size: 0.75rem; color: #64748b; }
-.reason-text { font-size: 0.75rem; color: #475569; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.high-threat-row { background: #fef2f2; }
-.medium-threat-row { background: #fffbeb; }
-.low-threat-row { background: #f0fdf4; }
-.no-data-section { text-align: center; padding: 1rem; }
-.no-data-placeholder svg { width: 32px; height: 32px; opacity: 0.4; }
-.no-data-placeholder p { color: #94a3b8; margin-top: 0.3rem; font-size: 0.82rem; }
+.review-tabs button { padding-inline: 4px; font-size: 12px; }
+.no-image { display: grid; place-items: center; height: 76px; background: var(--raised); color: var(--muted); }
+.fact .tn-muted { margin-top: 2px; }
+.fact strong { font-weight: 550; }
+.fact .tn-mint { display: inline-block; min-width: 58px; text-align: right; }
 </style>

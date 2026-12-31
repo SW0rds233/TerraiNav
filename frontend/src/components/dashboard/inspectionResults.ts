@@ -2,7 +2,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 export interface PointResult {
   point: number
-  status: '已完成' | '发现异常' | '需复查'
+  status: string
   note: string
   reviewDate: string
   revision: number

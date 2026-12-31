@@ -13,7 +13,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 from itertools import product
-from scipy.cluster.hierarchy import fcluster, linkage
+from terrainav.planning.candidates import detect_keypoints
 from scipy.interpolate import RectBivariateSpline
 import logging
 
@@ -60,79 +60,42 @@ def create_threat_colormap(mat_min: float, mat_max: float, n_colors: int = 256):
     return mcolors.LinearSegmentedColormap.from_list("threat_cmap", colors_custom, N=n_colors)
 
 
-def detect_keypoints(matrix, quantile=0.65, cluster_threshold=1.4, max_points_per_cluster=3):
-    """
-    热力筛选 + 空间聚类 + 多点生成 + 高评分强制包含，平衡覆盖度和路径平滑度
-    :param quantile: 热力值分位数，降低可增加候选点
-    :param cluster_threshold: 聚类合并距离，控制聚类数量
-    :param max_points_per_cluster: 单个聚类最多生成的关键点数量
-
-    逻辑说明：
-    1. 基于分位数筛选高值点并进行空间聚类
-    2. 对每个聚类生成多个关键点
-    3. 额外强制包含所有评分≥70的区块，确保高威胁区域都被覆盖
-    """
-    # 1. 热力值筛选高值点 + 高评分点（合并为单次扫描，避免重复遍历）
-    danger_threshold = np.quantile(matrix, quantile)
+def display_scores(matrix, width, height):
+    """Sample the same masked, centre-based surface as terrainGrid.ts for PNG export."""
     rows, cols = matrix.shape
-    high_value_points = []
-    high_score_points = []
-    high_score_threshold = 70.0
-    for i in range(rows):
-        for j in range(cols):
-            val = matrix[i, j]
-            if val >= danger_threshold:
-                high_value_points.append((i, j))
-            if val >= high_score_threshold:
-                high_score_points.append((i, j))
+    scale = min(1., 1600 / max(width, height))
+    width, height = (max(1, int(n * scale + .5)) for n in (width, height))
 
-    if not high_value_points:
-        return []
+    def samples(count, pixels):
+        position = (np.arange(pixels) + .5) * count / pixels
+        left = np.floor(position - .5).astype(int)
+        t = position - .5 - left
+        smooth = t*t*(3-2*t)
+        return position.astype(int), (
+            (left.clip(0, count-1), 1-smooth),
+            ((left+1).clip(0, count-1), smooth),
+        )
 
-    # 2. 空间聚类
-    points_np = np.array(high_value_points)
-    Z = linkage(points_np, method='single', metric='euclidean')
-    labels = fcluster(Z, t=cluster_threshold, criterion='distance')
-
-    # 3. 对每个聚类生成多个关键点（避免只取中心点导致覆盖不足）
-    unique_labels = np.unique(labels)
-    keypoints = []
-    for label in unique_labels:
-        cluster_points = points_np[labels == label]
-        cluster_size = len(cluster_points)
-
-        # 根据聚类大小决定生成的关键点数量
-        if cluster_size <= 3:
-            # 小聚类：只取1个点（聚类中心）
-            center_i = np.mean(cluster_points[:, 0]).round().astype(int)
-            center_j = np.mean(cluster_points[:, 1]).round().astype(int)
-            keypoints.append((center_i, center_j))
-        else:
-            # 大聚类：按热力值高低取多个点
-            # 计算每个点的热力值
-            cluster_values = np.array([matrix[p[0], p[1]] for p in cluster_points])
-            # 按热力值降序排序
-            sorted_idx = np.argsort(-cluster_values)
-            # 取前N个点，N不超过max_points_per_cluster
-            take_n = min(max_points_per_cluster, cluster_size)
-            selected_points = cluster_points[sorted_idx[:take_n]]
-            for p in selected_points:
-                keypoints.append((p[0], p[1]))
-
-    logger.info(f"自动计算阈值: >= {danger_threshold:.2f}")
-    logger.info(f"   筛选到高值点: {len(high_value_points)} 个 -> 聚类后关键点: {len(keypoints)} 个")
-
-    # 4. 将高评分区块（已在步骤1合并扫描）添加到关键点列表中（避免重复）
-    existing_keypoints = set(keypoints)
-    for point in high_score_points:
-        if point not in existing_keypoints:
-            keypoints.append(point)
-            existing_keypoints.add(point)
-
-    if high_score_points:
-        logger.info(f"   额外添加评分>=70的区块: {len(high_score_points)} 个 -> 最终关键点: {len(keypoints)} 个")
-
-    return keypoints
+    valid = np.isfinite(matrix)
+    values = np.where(valid, matrix, 0.)
+    owner_x, xs = samples(cols, width)
+    owner_y, ys = samples(rows, height)
+    output = np.full((height, width), np.nan, dtype=np.float32)
+    # Limit intermediate arrays when rendering large maps concurrently.
+    for offset in range(0, height, 128):
+        strip = slice(offset, offset+128)
+        cy = owner_y[strip, None]
+        total = np.zeros_like(output[strip])
+        weight = np.zeros_like(total)
+        for row, wy in ys:
+            y = row[strip, None]
+            for x, wx in xs:
+                adjacent = valid[cy, x] | valid[y, owner_x]
+                w = wy[strip, None] * wx * (valid[y, x] & adjacent)
+                total += values[y, x] * w
+                weight += w
+        np.divide(total, weight, out=output[strip], where=valid[cy, owner_x] & (weight > 0))
+    return output
 
 
 def upsample_matrix(matrix, factor=4, method="cubic"):
@@ -243,8 +206,9 @@ class PathPlanner:
 
         def __init__(
             self, points, ant_num=50, max_iter=200, alpha=1, beta=5, rho=0.1, Q=100,
-            patience: int = 30
+            patience: int = 30, rng=None
         ):
+            self.rng = np.random if rng is None else rng
             self.points = np.array(points)
             self.point_num = len(points)
             self.ant_num = ant_num
@@ -304,10 +268,10 @@ class PathPlanner:
                 prob_sum = prob.sum()
                 if prob_sum < 1e-12:
                     remaining = np.where(~visited_mask)[0]
-                    next_p = np.random.choice(remaining)
+                    next_p = self.rng.choice(remaining)
                 else:
                     prob /= prob_sum
-                    next_p = np.random.choice(self.point_num, p=prob)
+                    next_p = self.rng.choice(self.point_num, p=prob)
                 path.append(next_p)
                 visited_mask[next_p] = True
             path.append(0)
@@ -459,259 +423,57 @@ class PathPlanner:
         plt.tight_layout()
         plt.show()
 
+    @staticmethod
+    def _draw_heat(ax, matrix):
+        """North is row zero. Interpolate at cell centres and keep missing cells transparent."""
+        rows, cols = matrix.shape
+        values = display_scores(matrix, *ax.figure.canvas.get_width_height())
+        return ax.imshow(np.ma.masked_invalid(values), origin="upper", aspect="auto",
+                         extent=(0, cols, rows, 0), interpolation="nearest",
+                         cmap=create_threat_colormap(0, 100), vmin=0, vmax=100)
+
+    @staticmethod
+    def _draw_route(ax, path_coords):
+        if path_coords is None or len(path_coords) == 0:
+            return
+        y, x = np.asarray(path_coords, dtype=float).T + .5
+        ax.plot(x, y, color="#082a38", linewidth=4)
+        ax.plot(x, y, color="#4ae9d3", linewidth=2)
+        for a, b, u, v in zip(x, y, x[1:], y[1:]):
+            ax.annotate("", xy=(.4*a+.6*u, .4*b+.6*v), xytext=(.6*a+.4*u, .6*b+.4*v),
+                        arrowprops=dict(arrowstyle="->", lw=1.5, color="#082a38"))
+        ax.scatter(x, y, s=50, color="#51d7c6", edgecolor="#082a38", zorder=3)
+        ax.scatter(x[0], y[0], s=75, marker="D", color="white", edgecolor="#082a38", zorder=4)
+
+    @staticmethod
+    def _overlay(matrix, output_size):
+        rows, cols = matrix.shape
+        # Protect integer pixel dimensions from floating point inch conversion.
+        size = np.nextafter(np.asarray(output_size, dtype=float) / 100, np.inf)
+        fig = plt.figure(figsize=size, dpi=100, frameon=False)
+        ax = fig.add_axes([0, 0, 1, 1])
+        ax.set_axis_off()
+        ax.set_xlim(0, cols)
+        ax.set_ylim(rows, 0)
+        return fig, ax
+
     def get_heatmap_figure(self, matrix, path_coords=None):
-        """返回热力图（及路径）的 Figure 对象，用于嵌入 Tkinter"""
-        # 上采样增加分辨率
-        upscale_factor = 4
-        grid_upscaled, factor = upsample_matrix(
-            matrix, factor=upscale_factor, method="cubic"
-        )
-
-        original_rows, original_cols = matrix.shape
-        upsampled_rows, upsampled_cols = grid_upscaled.shape
-
-        mat_min = matrix.min()
-        mat_max = matrix.max()
-
-        # 【优化】使用提取的公共颜色映射函数
-        cmap = create_threat_colormap(mat_min, mat_max)
-
+        """Standalone report. Map overlays below are separate transparent layers."""
         fig, ax = plt.subplots(figsize=(10, 8), dpi=100)
-
-        x = np.linspace(0, original_cols, upsampled_cols)
-        # 反转 y 坐标，使左上角为 (0,0)，y轴向下增加
-        y = np.linspace(original_rows, 0, upsampled_rows)
-
-        im = ax.pcolormesh(
-            x,
-            y,
-            grid_upscaled,
-            cmap=cmap,
-            vmin=mat_min,
-            vmax=mat_max,
-            shading="gouraud",
-            edgecolors="face",
-            linewidth=0,
-            antialiased=True,
-        )
-
-        # 颜色条
-        cbar = plt.colorbar(im, ax=ax, shrink=0.8)
-        cbar.set_label("威胁分数", fontsize=10)
-        # 生成合理的颜色条刻度
-        tick_step = (mat_max - mat_min) / 10
-        cbar_ticks = np.arange(mat_min, mat_max + tick_step, tick_step)
-        cbar.set_ticks(np.round(cbar_ticks, 1))
-
-        if path_coords:
-            path_coords_np = np.array(path_coords)
-
-            # 绘制航迹线
-            # 注意：pcolormesh 的 y 坐标是 np.linspace(original_rows, 0, ...)，即顶部是 original_rows
-            # 为了与图片坐标系一致（row=0 在顶部），需要反转 y 坐标
-            path_y_reversed = original_rows - (path_coords_np[:, 0] + 0.5)
-            ax.plot(
-                path_coords_np[:, 1] + 0.5,
-                path_y_reversed,
-                "-",
-                color="black",
-                linewidth=1.5,
-                alpha=0.9,
-                label=f"最优路径",
-                zorder=10,
-            )
-
-            # 添加方向指示箭头（传入 original_rows 用于正确的坐标反转）
-            add_direction_indicators(
-                ax,
-                path_coords_np,
-                interval=2,
-                arrow_length=0.3,
-                arrow_width=0.15,
-                original_rows=original_rows,
-            )
-
-            # 标记起点（row=0, col=0，反转后 y = original_rows - 0.5）
-            ax.plot(
-                0.5,
-                original_rows - 0.5,
-                "o",
-                color="red",
-                markersize=10,
-                markeredgecolor="black",
-                markeredgewidth=1,
-                label="起点(0,0)",
-                zorder=12,
-            )
-
-            # 标记关键点
-            if len(path_coords_np) > 1:
-                keypoints = path_coords_np[1:]  # 排除起点
-                keypoints_y_reversed = original_rows - (keypoints[:, 0] + 0.5)
-                ax.scatter(
-                    keypoints[:, 1] + 0.5,
-                    keypoints_y_reversed,
-                    color="blue",
-                    s=30,
-                    marker="s",
-                    edgecolor="black",
-                    linewidth=0.5,
-                    label=f"目标点 ({len(keypoints)}个)",
-                    zorder=11,
-                )
-
-            ax.legend(
-                loc="upper center",
-                bbox_to_anchor=(0.5, -0.08),
-                ncol=3,
-                fontsize=8,
-                frameon=True,
-            )
-
-        # 网格线
-        grid_spacing = 1
-        x_grid_lines = np.arange(0, original_cols + grid_spacing, grid_spacing)
-        y_grid_lines = np.arange(0, original_rows + grid_spacing, grid_spacing)
-
-        for x_line in x_grid_lines:
-            ax.axvline(
-                x=x_line, color="lightgray", linestyle="-", linewidth=0.3, alpha=0.4
-            )
-        for y_line in y_grid_lines:
-            ax.axhline(
-                y=y_line, color="lightgray", linestyle="-", linewidth=0.3, alpha=0.4
-            )
-
-        ax.set_title("地形威胁热力图与巡逻路线", fontsize=12, fontweight="bold")
-        ax.set_xlabel("X坐标", fontsize=10)
-        ax.set_ylabel("Y坐标", fontsize=10)
-
-        ax.set_xlim(-0.5, original_cols + 0.5)
-        ax.set_ylim(original_rows + 0.5, -0.5)  # 反转y轴极限以匹配矩阵坐标系
-
-        fig.tight_layout()
+        fig.colorbar(self._draw_heat(ax, matrix), ax=ax, shrink=.8, label="待核查分")
+        self._draw_route(ax, path_coords)
+        ax.set_title("地形热力图与巡查路线")
+        ax.set(xlabel="列（从西向东）", ylabel="行（从北向南）")
         return fig
 
     def get_pure_heatmap(self, matrix, output_size):
-        """生成纯热力图，无坐标轴图例，尺寸与原图一致
-
-        Args:
-            matrix: 威胁度矩阵
-            output_size: (width, height) 输出图片尺寸
-        """
-        width, height = output_size
-        original_rows, original_cols = matrix.shape
-
-        mat_min = matrix.min()
-        mat_max = matrix.max()
-
-        # 上采样增加分辨率
-        upscale_factor = 8
-        grid_upscaled, factor = upsample_matrix(matrix, factor=upscale_factor, method='cubic')
-        upsampled_rows, upsampled_cols = grid_upscaled.shape
-
-        # 【优化】使用提取的公共颜色映射函数
-        cmap = create_threat_colormap(mat_min, mat_max)
-        
-        # 创建图片，使用实际的输出尺寸（去除白边）
-        fig, ax = plt.subplots(figsize=(width/100, height/100), dpi=100)
-        fig.patch.set_facecolor('white')
-        
-        # 使用pcolormesh + gouraud shading（与heatmap.py相同）
-        x = np.linspace(0, original_cols, upsampled_cols)
-        y = np.linspace(0, original_rows, upsampled_rows)
-        im = ax.pcolormesh(x, y, grid_upscaled,
-                         cmap=cmap,
-                         vmin=mat_min, vmax=mat_max,
-                         shading='gouraud',
-                         edgecolors='face',
-                         linewidth=0,
-                         antialiased=True)
-        
-        # 移除所有坐标元素
-        ax.set_axis_off()
-        ax.set_xticks([])
-        ax.set_yticks([])
-        # 设置正确的坐标范围（填满整个图片）
-        ax.set_xlim(0, original_cols)
-        ax.set_ylim(0, original_rows)
-        # 关键：去除白边
-        ax.set_position([0, 0, 1, 1])  # 填满整个figure
-        plt.subplots_adjust(bottom=0, top=1, left=0, right=1)
-        fig.tight_layout(pad=0)
-        
+        fig, ax = self._overlay(matrix, output_size)
+        self._draw_heat(ax, matrix)
         return fig
 
     def get_pure_pathmap(self, matrix, path_coords, output_size):
-        """生成纯路径图，在热力图上叠加路径线（经过分块中心）
-        
-        Args:
-            matrix: 威胁度矩阵
-            path_coords: 路径坐标列表 [(row, col), ...] - 分块中心坐标
-            output_size: (width, height) 输出图片尺寸
-        """
-        width, height = output_size
-        original_rows, original_cols = matrix.shape
-        
-        # 先生成纯热力图（使用改进的插值）
-        fig = self.get_pure_heatmap(matrix, output_size)
-        ax = fig.axes[0]
-        
-        if path_coords and len(path_coords) > 0:
-            path_coords_np = np.array(path_coords)
-            
-            # 绘制路径线 - 使用矩阵坐标（+0.5偏移到分块中心）
-            # 与heatmap.py相同的方式
-            ax.plot(path_coords_np[:, 1] + 0.5, path_coords_np[:, 0] + 0.5, '-',
-                    color='black', linewidth=2.5,
-                    alpha=0.9, zorder=10)
-            
-            # 添加方向箭头（更明显，每隔1个点一个箭头）
-            for i in range(0, len(path_coords_np) - 1, 1):
-                start = path_coords_np[i]
-                end = path_coords_np[i + 1]
-                
-                # 计算线段中点
-                mid_x = (start[1] + end[1]) / 2 + 0.5
-                mid_y = (start[0] + end[0]) / 2 + 0.5
-                
-                # 计算方向向量
-                dx = end[1] - start[1]
-                dy = end[0] - start[0]
-                
-                # 箭头长度标准化
-                seg_len = (dx**2 + dy**2) ** 0.5
-                if seg_len > 0.1:  # 线段太短时跳过
-                    arrow_scale = min(0.4, seg_len * 0.5)
-                    
-                    ax.annotate('', 
-                              xy=(mid_x + dx * 0.3, mid_y + dy * 0.3),
-                              xytext=(mid_x, mid_y),
-                              arrowprops=dict(arrowstyle='->', 
-                                          lw=2.5,  # 更粗的箭头
-                                          color='blue',  # 橙红色更明显
-                                          alpha=0.95),
-                              zorder=15)
-            
-            # 标记起点（红色大圆点）
-            if len(path_coords_np) > 0:
-                start = path_coords_np[0]
-                ax.plot(start[1] + 0.5, start[0] + 0.5, 'o',
-                       color='red', markersize=15,
-                       markeredgecolor='black', markeredgewidth=2,
-                       zorder=20)
-            
-            # 标记目标点（蓝色方块）
-            for pt in path_coords_np[1:]:
-                ax.plot(pt[1] + 0.5, pt[0] + 0.5, 's',
-                       color='blue', markersize=10,
-                       markeredgecolor='black', markeredgewidth=1.5,
-                       zorder=20)
-        
-        # 紧密裁边
-        fig.tight_layout(pad=0)
-        fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
-        
+        fig, ax = self._overlay(matrix, output_size)
+        self._draw_route(ax, path_coords)
         return fig
 
 

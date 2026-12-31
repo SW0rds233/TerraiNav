@@ -1,0 +1,611 @@
+* { box-sizing: border-box }
+:root {
+  --base: #060b14;
+  --panel: #0d1626;
+  --raised: #131f33;
+  --edge: 0 0 0 1px rgba(120,160,220,.10);
+  --line: rgba(156,183,221,.16);
+  --text: #ecf3fc;
+  --sub: #abbdd2;
+  --mint: #57e7d6;
+  --amber: #ffc16b;
+  --side: 320px;
+  --rail: 64px;
+  --header: 64px;
+  --gutter: 20px;
+  color-scheme: dark;
+}
+html, body { margin: 0; height: 100%; overflow: hidden }
+body {
+  display: grid;
+  height: 100dvh;
+  grid-template-columns: var(--rail) minmax(0, 1fr) var(--side);
+  grid-template-rows: var(--header) minmax(0, 1fr);
+  background: var(--base);
+  color: var(--text);
+  font: 14px/1.5 "Segoe UI", "Microsoft YaHei UI", "Microsoft Yahei", "PingFang SC", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+button { border: 0; color: inherit; font: inherit; background: none; padding: 0; cursor: pointer }
+summary { cursor: pointer; list-style: none }
+summary::-webkit-details-marker { display: none }
+:focus-visible { outline: 2px solid var(--mint); outline-offset: -3px }
+::selection { background: var(--mint); color: var(--base) }
+svg { flex: none }
+[hidden] { display: none !important }
+.symbols { position: absolute }
+.icon { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+nav .icon { width: 21px; height: 21px }
+button:disabled { cursor: default }
+button:not(:disabled):hover { color: var(--mint) }
+.save:not(:disabled):hover, .primary:not(:disabled):hover { background: #8df4e4; color: #082326 }
+input { font: inherit; accent-color: var(--mint); cursor: pointer }
+.modes button, .save { font-weight: 600 }
+.mobile-panel, .close-panel { display: none }
+.link { color: var(--mint); font-size: 13px; line-height: 28px }
+.link:not(:disabled):hover { text-decoration: underline; text-underline-offset: 4px }
+b, strong, h2 { font-weight: 600 }
+small { color: var(--sub); font-size: 13px; font-weight: 400 }
+h2, p { margin: 0 }
+h2 { font-size: 17px }
+.brand, .task, .trailing, .modes, .modes button, .save, .tool, .mapleft, .legend, .credits,
+.rowtitle, .params, .add, .trip, .trip span, .arrival, .coords, .facility, .coverage, .data strong,
+.bar, summary, .brief, .brief strong, .warning, .expanded, .toggle {
+  display: flex; align-items: center; gap: 9px;
+}
+
+/* 顶栏保留原站横版组合标的完整比例。右侧操作与设施栏共用一列。 */
+header {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 240px minmax(0,1fr) var(--side);
+  align-items: center;
+  position: relative;
+  z-index: 3;
+  background: var(--panel);
+  box-shadow: var(--edge);
+}
+.brand { width: 100%; height: var(--header); justify-content: center; overflow: hidden }
+.logo-img { display: block; width: 94%; height: auto; object-fit: contain; filter: brightness(0) invert(1) }
+.task { padding-left: 16px; font-weight: 500; font-size: 16px; gap: 12px }
+.task svg { color: var(--sub) }
+.modes {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px;
+  gap: 4px;
+  background: var(--base);
+  box-shadow: var(--edge);
+  border-radius: 9px;
+}
+.modes button { height: 32px; padding: 0 18px; color: var(--sub); gap: 8px }
+.modes button[aria-pressed="true"] { background: var(--raised); color: var(--mint); border-radius: 6px; font-weight: 600 }
+.trailing { height: 100%; justify-content: flex-end; padding-inline: var(--gutter); gap: 20px; box-shadow: -1px 0 var(--line) }
+.demo { color: #c3d3e6; font-size: 13px; display: flex; align-items: center; gap: 7px }
+.demo::before { content: ""; width: 7px; height: 7px; background: var(--amber); border-radius: 50% }
+.save { background: var(--mint); padding: 0 17px; height: 36px; border-radius: 7px; color: #082326; gap: 8px }
+nav {
+  grid-row: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 14px 0 18px;
+  gap: 8px;
+  background: var(--base);
+  box-shadow: var(--edge);
+  z-index: 1;
+}
+nav button { width: 52px; height: 60px; display: grid; place-content: center; justify-items: center; gap: 5px; font-size: 12px; color: var(--sub); border-radius: 9px }
+nav button[aria-pressed="true"] { background: var(--raised); color: var(--mint) }
+nav button:nth-child(5) { margin-top: auto }
+
+
+/* 图层和标注共享同一坐标系。底图向选区四边延伸，保留沿岸区域。 */
+main { min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0,1fr) auto }
+.map { container-type: size; position: relative; overflow: clip; background: #102b40; isolation: isolate }
+.canvas {
+  position: absolute;
+  aspect-ratio: 4 / 3;
+  background: url("westlake.webp") center / 100% 100% no-repeat;
+}
+.map { background: #0c1e31 }
+#labels, #points, .track { position: absolute; inset: 0; pointer-events: none }
+#points button { pointer-events: auto }
+.track { position: absolute; width: 100%; height: 100%; fill: none; stroke-linecap: round; stroke-linejoin: round }
+.track polyline { vector-effect: non-scaling-stroke }
+.geo, .marker { position: absolute; transform: translate(-50%,-50%); white-space: nowrap }
+.geo {
+  color: #c9d8e5bd;
+  font-size: clamp(12px,1.24cqw,15px);
+  transform: translate(-50%,-50%) rotate(var(--a));
+  text-shadow: 0 1px 3px #061019, 0 0 3px #061019;
+  letter-spacing: 2px;
+}
+.geo:nth-child(5) { font-size: clamp(19px,2.3cqw,32px); letter-spacing: 10px; color: #a0c7dfb0 }
+.geo:nth-child(4) { font-size: 16px }
+.geo:nth-child(14) { display: none }
+.marker { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; --point: var(--mint) }
+.marker b {
+  color: #092733;
+  background: var(--point);
+  width: 100%;
+  height: 100%;
+  border: 2px solid #e4fffb;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  font-weight: 700;
+  box-shadow: 0 3px 9px #030f1aad;
+}
+.marker span {
+  position: absolute;
+  left: calc(100% + 9px);
+  background: #0a1322f5;
+  border-radius: 5px;
+  line-height: 1.2;
+  padding: 6px 9px;
+  box-shadow: 0 3px 9px #030f1a55;
+  font-size: 13px;
+}
+.m0 b { border-radius: 7px; background: #f6fafb; border-color: white; color: #112638; transform: rotate(45deg); width: 26px; height: 26px }
+.m0 svg { transform: rotate(-45deg); stroke-width: 2.3 }
+.m0 span, .m2 span { left: auto; right: calc(100% + 10px) }
+.m1 span { left: auto; right: calc(100% + 10px) }
+.m3 span, .m5 span, .m7 span, .bench-point span { bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%) }
+.m6 span { top: calc(100% + 10px); left: 50%; transform: translateX(-50%) }
+.waiting { --point: var(--amber) }
+.waiting b, .unchosen b { color: var(--point); border-color: var(--point); background: #342b20 }
+.unchosen b { background: var(--panel) }
+.waiting span { color: var(--point) }
+.marker[aria-pressed="true"] { z-index: 1 }
+.required::after { content: ""; position: absolute; top: -4px; right: -4px; width: 10px; height: 10px; transform: rotate(45deg); border: 2px solid var(--panel); background: #ffd48d }
+.marker[aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  background: color-mix(in srgb, var(--point) 21%, transparent);
+  border: 1px solid var(--point);
+  border-radius: 50%;
+  z-index: -1;
+}
+.marker:is(:hover,:focus-visible,[aria-pressed="true"]) span { outline: 1px solid var(--point); color: var(--point) }
+.marker:focus-visible { outline-offset: 3px }
+.mapleft, .mapright, .zoom, .legend, .compass, .credits { position: absolute }
+.mapleft, .mapright { top: 18px }
+.mapleft, .legend { left: var(--gutter) }
+.mapright, .zoom, .credits { right: var(--gutter) }
+.tool, .zoom, .legend { color: var(--text); background: #0d1626f5; box-shadow: 0 0 0 1px #b6cee544; border-radius: 7px; font-size: 13px }
+.tool { height: 37px; padding: 0 13px }
+.tool svg:last-child { color: var(--sub) }
+.compass, .zoom, .zoom button { display: grid; justify-items: center; align-items: center }
+.compass { top: 77px; right: calc(var(--gutter) + 4px); width: 28px; font: 600 12px/1.7 'Segoe UI'; text-shadow: 0 1px 3px #000 }
+.zoom { bottom: 55px }
+.zoom button { width: 36px; height: 36px }
+.zoom button + button { border-top: 1px solid var(--line) }
+.legend { bottom: 18px; padding: 7px 12px; gap: 8px; font-size: 13px; color: #dbe5ed }
+.routekey { width: 22px; border-top: 3px dashed var(--mint) }
+.clockkey { color: var(--amber); display: flex; margin-left: 8px }
+.credits { bottom: 9px; gap: 12px; font-size: 11px; color: #d2dfeb; text-shadow: 0 1px 3px #000 }
+.credits span:last-child { padding: 4px 8px; background: #0e1925db; border-radius: 3px }
+.credits a { color: inherit; text-decoration: none }
+.credits a:hover { text-decoration: underline }
+.scale { display: grid; justify-items: center; font-size: 11px; color: #f3f7fe }
+.scale::after { content: ""; width: var(--measure); height: 4px; border: solid #e7edf0; border-width: 0 1px 2px }
+/* 摘要常驻，展开仅改变地图可用高度。 */
+.compare { background: var(--panel); box-shadow: var(--edge); z-index: 1 }
+summary { height: 48px; padding-inline: var(--gutter) }
+summary:hover { background: var(--raised) }
+.caret { flex: none; color: var(--sub) }
+details[open] > summary .caret { transform: rotate(180deg) }
+.brief { gap: 0; white-space: nowrap }
+.brief strong, .toggle { color: var(--mint) }
+.brief > span { display: flex; align-items: center; gap: 7px }
+.brief > span::before { content: ""; width: 3px; height: 3px; border-radius: 50%; margin: 0 8px 0 15px; background: #72869e }
+.brief b { font-size: 15px }
+.warning { color: var(--amber) }
+.toggle { margin-left: auto; gap: 7px; font-size: 14px }
+.toggle .caret { color: inherit }
+.expanded { gap: 24px }
+.expanded strong { font-size: 16px }
+.compare:not([open]) .expanded, .compare[open] .brief, .compare[open] .toggle span { display: none }
+.compare[open] .toggle::before { content: "收起" }
+.params { gap: 7px; font-size: 13px; color: var(--sub) }
+.params b { font-weight: 500; color: var(--text) }
+.params em { width: 1px; height: 13px; background: var(--line); margin: 0 8px }
+.table { padding: 0 12px 10px }
+.row { width: 100%; text-align: left; display: grid; grid-template-columns: 23% 29% 19% 18% 11%; align-items: center; padding: 0 12px }
+.row > span:last-child { text-align: right }
+.titles { height: 28px; font-size: 13px; color: var(--sub) }
+.data { height: 41px; padding-block: 8px; border-radius: 7px; font-size: 14px; color: #dce5f0 }
+.data strong { font-weight: 500; gap: 11px }
+.indicator { width: 15px; height: 15px; display: grid; place-items: center }
+.checked { box-shadow: inset 0 0 0 1px #57e7d666; background: var(--raised) }
+.checked strong, .checked b { color: var(--mint); font-weight: 600 }
+.checked .indicator::after { content: ""; width: 6px; height: 11px; border: solid var(--mint); border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg) }
+.coverage { gap: 12px }
+.bar { width: 52%; gap: 3px }
+.bar i { height: 7px; flex: 1; background: #314056; border-radius: 2px }
+.bar .baron { background: #91a6bd }
+.checked .baron { background: var(--mint) }
+.coverage b { font-size: 15px }
+.coverage small { font-size: 14px }
+
+/* 唯一的纵向滚动容器是 .stops。 */
+aside {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  min-height: 0;
+  grid-template-rows: auto auto minmax(0,1fr) auto;
+  background: var(--panel);
+  box-shadow: var(--edge);
+}
+aside::before {
+  content: "";
+  position: absolute;
+  inset: 0 100% 0 auto;
+  width: 8px;
+  background: linear-gradient(to left, rgba(2,7,16,.48), transparent);
+  pointer-events: none;
+}
+.rowtitle, .trip { justify-content: space-between; padding-inline: var(--gutter) }
+.rowtitle { min-height: clamp(54px,7.2vh,68px) }
+h2 small { display: inline-block; margin-left: 4px; background: #21314a; padding: 0 7px; line-height: 21px; font-size: 13px; border-radius: 5px; color: #d4e3f5; vertical-align: 2px }
+.add { color: var(--mint); font-size: 14px; gap: 5px }
+.trip { font-size: 14px; font-weight: 500; padding-bottom: 14px; color: var(--sub); box-shadow: 0 1px var(--line) }
+.trip span:first-child { color: #d5dfe9 }
+.stops {
+  min-height: 0;
+  display: grid;
+  grid-auto-rows: max-content;
+  align-content: start;
+  padding: 10px 10px 13px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: #425571 transparent;
+  overscroll-behavior: contain;
+}
+.stop {
+  position: relative;
+  min-height: clamp(56px, 7.65vh, 76px);
+  display: grid;
+  grid-template-columns: 28px minmax(0,1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  border-radius: 8px;
+  text-align: left;
+  --point: var(--mint);
+}
+.stop b {
+  display: grid;
+  place-content: center;
+  z-index: 1;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: var(--point);
+  background: #103138;
+  box-shadow: inset 0 0 0 1px #33716f;
+}
+.stop:not(.deferred):has(+ .stop:not(.deferred))::before { content: ""; position: absolute; height: 100%; left: 24.5px; top: 50%; border-left: 1px dashed #50747e; z-index: 1 }
+.stop-name { display: grid; gap: 1px }
+.stop strong { font-size: 15px; font-weight: 500 }
+.stop small { font-size: 13px; letter-spacing: .3px }
+.stop > span:last-child { color: #c2d0df; font-size: 14px }
+.stop:hover, .stop[aria-pressed="true"] { background: var(--raised) }
+.stop[aria-pressed="true"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--point) 48%, transparent) }
+.stop[aria-pressed="true"] b { background: var(--point); color: #092928; box-shadow: none }
+.stop[aria-pressed="true"] :is(strong,span:last-child) { color: var(--point) }
+.deferred { --point: var(--amber) }
+.deferred b { background: #3b3227; box-shadow: inset 0 0 0 1px #775c34 }
+.deferred > span:last-child { color: var(--point) }
+.arrival { min-height: 42px; gap: 16px; color: var(--sub); font-size: 13px; margin: 0 10px; padding: 0 7px; border-bottom: 1px solid var(--line) }
+.detail { background: var(--raised); box-shadow: var(--edge) }
+.detail summary { font-size: 15px; font-weight: 600; gap: 14px }
+.detail summary:hover { background: #1c2c43 }
+.detail .caret { margin-left: auto }
+.detail[open] .compact-name { display: none }
+.detail-body { padding: 0 var(--gutter) clamp(16px,2.5vh,26px) }
+.facility { font-size: 16px; margin-top: 2px }
+.coords { font-size: 13px; color: var(--sub); gap: 5px; margin-top: 4px }
+.notes { font-size: 13px; color: var(--sub); margin-top: 14px }
+.instructions { font-size: 14px; color: #deebfa; line-height: 1.7; margin-top: 4px; text-wrap: pretty }
+@media (prefers-reduced-motion:no-preference) {
+  .detail[open] .detail-body, .compare[open] .table { animation: show .18s ease-out }
+  @keyframes show { from { transform: translateY(8px); opacity: .4 } }
+}
+
+@container (width < 860px) {
+  .m0 span, .m1 span { left: 50%; right: auto; bottom: calc(100% + 12px); transform: translateX(-50%) }
+  .m2 span { left: calc(100% + 10px); right: auto }
+  .legend { bottom: 34px }
+  .geo:nth-child(11), .geo:nth-child(8) { display: none }
+  .marker span { font-size: 12px }
+}
+@container (height < 570px) or (aspect-ratio > 1.95) {
+  .m4 span { left: calc(100% + 11px); top: 50%; transform: translateY(-16%) }
+  .m2 span { left: calc(100% + 10px); right: auto }
+  .legend { bottom: 9px }
+  .geo:nth-child(8) { display: none }
+}
+@container (width < 650px) {
+  .legend { bottom: 36px; font-size: 12px }
+  .mapleft .tool:nth-child(2), .geo:nth-child(4), .geo:nth-child(9), .geo:nth-child(10), .geo:nth-child(12), .scale { display: none }
+  .marker:not([aria-pressed="true"]):not(.m0) span { display: none }
+  .m2 span { left: 50%; top: calc(100% + 14px); transform: translateX(-50%) }
+  .m4 span { left: 50%; top: auto; bottom: calc(100% + 14px); transform: translateX(-50%) }
+  .m3 span { transform: translateX(-74%) }
+  .m0 span { left: 0; transform: none }
+  .zoom { bottom: 44px }
+  .credits { max-width: calc(100% - 24px); text-align: right; text-wrap: balance }
+}
+@media (max-height: 710px) {
+  :root { --header: 56px }
+  .rowtitle { min-height: 48px }
+  .stops { padding-block: 6px }
+  .detail summary { height: 40px }
+  .detail-body { padding-bottom: 12px }
+  .notes { margin-top: 6px }
+  .trip { padding-bottom: 10px }
+  .table .data { height: 36px; padding-block: 6px }
+}
+@media (max-width: 1130px) {
+  :root { --side: 296px; --gutter: 16px }
+  .task { padding-left: 4px; font-size: 15px }
+  .modes button { padding: 0 12px }
+  .bar { width: 41% }
+}
+@media (max-width: 1010px) {
+  :root { --side: 275px; --gutter: 12px }
+  .task, .demo, .bar, .params { display: none }
+  .trailing { grid-column: 3 }
+  .stop { gap: 7px }
+  .row { padding-inline: 4px; grid-template-columns: 29% 18% 21% 20% 12% }
+  .row, .brief, .toggle { font-size: 13px }
+  .data strong { gap: 5px }
+  .brief > span::before { margin: 0 2px 0 8px }
+  .warning svg { display: none }
+  .compare:not([open]) .toggle span { display: none }
+  .compare:not([open]) .toggle::before { content: "对比" }
+}
+@media (max-width: 760px) {
+  :root { --rail: 0px; --side: 252px; --header: 52px }
+  nav, .trailing, .params { display: none }
+  main { grid-column: 2 }
+  .modes { left: auto; right: 10px; transform: none }
+  .brief strong svg, .toggle::before, .table .row > span:last-child { display: none }
+  .row { grid-template-columns: 33% 17% 24% 26% }
+}
+@media (max-width: 670px) {
+  body { grid-template-columns: minmax(0,1fr); grid-template-rows: var(--header) minmax(0,1fr) }
+  header { grid-template-columns: 180px 1fr }
+  .modes button { padding-inline: 6px; font-size: 12px }
+  .modes svg { display: none }
+  main { grid-column: 1 }
+  aside { position: absolute; top: var(--header); right: 0; bottom: 48px; width: min(100%,320px); display: none }
+  aside.show { display: grid }
+  .close-panel, .mobile-panel { display: grid; place-items: center }
+  .close-panel { width: 28px; height: 32px }
+  .mobile-panel { position: absolute; right: 12px; bottom: 32px; padding: 8px; color: var(--mint); background: var(--raised); border-radius: 5px }
+  .legend { bottom: 80px }
+  .zoom { bottom: 120px }
+  .detail summary { height: 42px }
+  .row, .brief, .toggle, .brief b { font-size: 12px }
+  .table { padding-inline: 6px }
+  .data strong { gap: 2px }
+}
+
+/* 热力图直接使用 3 × 5 个格面。图例和格子共用同一组固定色阶。 */
+:root {
+  --grade0: #176493;
+  --grade1: #138493;
+  --grade2: #45a883;
+  --grade3: #dd933a;
+  --grade4: #e36248;
+  --hatch: repeating-linear-gradient(135deg, #94adc34d 0 2px, transparent 2px 9px);
+}
+#grid {
+  position: absolute;
+  display: grid;
+  grid-template-columns: repeat(5,minmax(0,1fr));
+  grid-template-rows: repeat(3,minmax(0,1fr));
+  box-shadow: 0 0 0 1px #e1f4ffc9, 0 8px 24px #06122244;
+  container-type: size;
+}
+#grid > * {
+  position: relative;
+  display: grid;
+  place-content: center;
+  box-shadow: inset 0 0 0 .5px #dceeff8a;
+  background-color: color-mix(in srgb,var(--tone) var(--alpha), transparent);
+  text-shadow: 0 1px 4px #07172bd9, 0 1px 1px #10244087;
+}
+#grid .unknown, .hatch { background: var(--hatch), #192a3cc9 }
+#grid .blank { background: #0917282e }
+#grid .blank strong { font-size: 15px }
+.tone0, .ramp i:nth-child(1) { --tone: var(--grade0) }
+.tone1, .ramp i:nth-child(2) { --tone: var(--grade1) }
+.tone2, .ramp i:nth-child(3) { --tone: var(--grade2) }
+.tone3, .ramp i:nth-child(4) { --tone: var(--grade3) }
+.tone4, .ramp i:nth-child(5) { --tone: var(--grade4) }
+.ramp { display: flex; gap: 2px }
+.ramp i { width: 20px; height: 9px; background: var(--tone) }
+.legend .hatch { width: 17px; height: 13px; border: 1px solid #95a9bb; margin-left: 8px }
+#grid button { color: white }
+#grid button:hover:not(:disabled) { outline: 2px solid #ebf6ffb8; outline-offset: -2px }
+#grid button[aria-pressed="true"] {
+  z-index: 1;
+  outline: 3px solid white;
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 5px #09172447, 0 4px 16px #01111c5e;
+}
+#grid button:focus-visible { outline: 3px solid var(--mint); outline-offset: -5px }
+#grid small, .pin-count { position: absolute; top: 8px; left: 11px; color: #e4eff7; font-size: 13px; font-weight: 600 }
+#grid strong { font-size: clamp(22px,4.7cqw,36px); font-weight: 600; line-height: 1.1 }
+#grid .unknown strong { font-size: clamp(13px,2.6cqw,18px); color: #dbe7f0; font-weight: 500 }
+.pin-count { display: flex; align-items: center; gap: 4px; left: auto; right: 9px; padding: 1px 6px; color: white; background: #102233c9; border-radius: 4px }
+.pin-count .icon { width: 14px; height: 14px }
+.pin-count.chosen { color: #80f8df }
+#grid.base-grid { box-shadow: 0 0 0 1px #d7f0ff88 }
+#grid.base-grid > div { box-shadow: inset 0 0 0 .5px #c7e6ff59 }
+#grid.base-grid small { color: #ccdaefbc }
+#layer-menu {
+  position: absolute; right: var(--gutter); top: 62px; z-index: 2;
+  padding: 10px 16px; border-radius: 8px; background: var(--panel); box-shadow: var(--edge),0 6px 22px rgb(0 0 0 / 40%);
+}
+#layer-menu label { display: flex; align-items: center; gap: 8px; height: 36px }
+#layer-menu input[type="range"] { width: 100px }
+body:is([data-mode="terrain"],[data-mode="select"]) #labels { opacity: .38 }
+@container (width < 560px) or (height < 305px) {
+  #grid small { top: 3px; left: 5px; font-size: 11px }
+  .pin-count { top: 4px; right: 4px; font-size: 11px; padding-inline: 3px }
+  .pin-count .icon { width: 11px; height: 11px }
+}
+@container (width < 375px) or (height < 190px) {
+  .pin-count, #grid.base-grid small { display: none }
+  #grid strong { font-size: 18px }
+}
+
+/* 右栏的审核证据与清单共用内部滚动容器，主操作固定在底部。 */
+.tag { font-size: 13px; color: #c2d2e6 }
+.review-body { padding: 0 var(--gutter) 14px; display: block }
+.evidence { display: flex; align-items: center; gap: 22px; padding-top: 18px }
+.crop { width: 106px; aspect-ratio: 96 / 115; box-shadow: var(--edge); border-radius: 7px; display: grid; place-content: center }
+.score { font: 600 40px/1.3 'Segoe UI',sans-serif; letter-spacing: -.03em }
+.score small { font: 400 15px/1.2 'Segoe UI',sans-serif }
+.quality, .lock, .primary, .draft, .section-title, .pick, .budget, .presets, .footnote, .progress-foot {
+  display: flex; align-items: center; gap: 7px;
+}
+.quality { font-size: 13px; color: var(--mint); margin-top: 3px }
+.quality.warning { color: var(--amber) }
+.section-title { font-size: 15px; font-weight: 600; margin: 18px 0 4px; min-height: 30px }
+.section-title .link { margin-left: auto; font-weight: 400 }
+.factor { display: grid; grid-template-columns: 64px minmax(0,1fr) 56px; align-items: center; gap: 10px; height: 32px }
+.factor strong { text-align: right }
+.factor i { background: #26354a; height: 5px; border-radius: 3px; overflow: hidden }
+.factor b { display: block; height: 100%; background: var(--mint) }
+.hint, .reason { font-size: 13px; margin-top: 10px; color: var(--sub); line-height: 1.65 }
+.reason.warning { color: var(--amber) }
+.same { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 13px }
+.pick { min-height: 61px; gap: 12px; border-radius: 6px; padding: 6px 8px; margin: 2px -8px; cursor: pointer }
+.pick:has(input:checked), .pick:hover { background: var(--raised) }
+.pick > span { display: grid; gap: 1px }
+.pick strong { font-size: 15px; font-weight: 500 }
+.pick input { width: 17px; height: 17px; margin: 0 }
+.pick .icon, .pick .tag { margin-left: auto; color: var(--mint) }
+.pick:not(:has(input:checked)) .icon { display: none }
+.footer { padding: 12px var(--gutter) 18px; box-shadow: 0 -1px var(--line); background: var(--panel) }
+.draft { font-size: 13px; color: var(--sub); margin-bottom: 9px; justify-content: center }
+.primary { background: var(--mint); color: #082326; height: 41px; font-weight: 600; font-size: 15px; width: 100%; justify-content: center; border-radius: 7px }
+.lock { color: var(--mint); font-size: 13px; margin-left: auto; padding: 5px 7px; gap: 4px; border-radius: 5px; background: #15323e }
+.lock[aria-pressed="true"] { color: var(--amber); background: #433426 }
+.lock .icon { width: 14px; height: 14px }
+.instructions { margin-top: 11px }
+.facts { display: grid; grid-template-columns: 1fr auto; gap: 0 }
+.facts > * { border-bottom: 1px solid var(--line); padding-block: 14px }
+.facts dt { color: var(--sub) }
+.facts dd { text-align: right; margin: 0 }
+.empty { display: grid; padding: 30px 10px; gap: 20px; color: var(--sub) }
+.conflict { padding: 8px 10px 12px; color: var(--amber); line-height: 1.65 }
+.conflict .link { margin-left: 6px }
+.detail .facility { min-height: 31px }
+.route-stops { grid-auto-rows: auto; align-content: stretch }
+.route-stops:has(.stop:only-child), .route-stops:has(.empty), .route-stops:has(.conflict) { align-content: start }
+.route-stops .arrival { align-self: center }
+dialog { max-width: min(455px,93vw); padding: 4px 24px 24px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 38px #0108138a }
+dialog .rowtitle { padding: 0 }
+dialog::backdrop { background: #02071299 }
+dialog p { margin: 5px 0 15px; line-height: 1.75 }
+
+/* 收起时只占 48px。展开改用实际可用高度适配选区。 */
+.progress { display: grid; grid-template-columns: repeat(15,1fr); gap: 5px; padding: 0 var(--gutter) }
+.progress button { display: grid; gap: 3px; padding: 6px 0; background: #15283b; color: var(--mint); border-radius: 4px }
+.progress button.issue, .progress button.issue small { color: var(--amber) }
+.progress button[aria-pressed="true"] { outline: 1px solid var(--mint) }
+.progress button:disabled { color: var(--sub); background: var(--raised) }
+.progress-foot, .footnote { padding: 8px var(--gutter) 12px; font-size: 13px; color: var(--sub); gap: 18px }
+.progress-foot > span { margin-right: auto }
+.data:disabled { color: var(--sub) }
+.data:hover:not(:disabled) { background: var(--raised) }
+.budget { padding: 0 var(--gutter) 9px; white-space: nowrap; gap: 15px }
+.budget b { color: var(--mint); font-size: 16px }
+.budget input { width: 0; min-width: 52px; flex: 1 }
+.presets button { font-size: 13px; color: var(--sub); border-radius: 5px; padding: 4px 10px; background: var(--raised) }
+.presets button[aria-pressed="true"] { color: var(--mint); box-shadow: inset 0 0 0 1px #57e7d688 }
+.footnote { padding-top: 0; color: var(--mint); min-height: 32px }
+.footnote small { margin-left: auto }
+.delta { color: var(--text) }
+@container (height < 480px) {
+  .compass { display: none }
+  .marker span { font-size: 12px; padding: 4px 6px }
+  .bench-point span { bottom: auto; top: calc(100% + 6px) }
+  .m3:not([aria-pressed="true"]) span, .m7:not([aria-pressed="true"]) span { display: none }
+  .zoom { bottom: 45px }
+}
+@media (max-height: 790px) {
+  .crop { width: 92px }
+  .evidence { padding-top: 14px }
+  .section-title { margin-top: 12px }
+  .same { padding-top: 9px }
+  .hint { margin-top: 6px }
+  .footer { padding-block: 10px 13px }
+  .pick { min-height: 55px }
+  .draft { margin-bottom: 6px }
+}
+@media (max-height: 700px) {
+  .table .data { height: 32px; padding-block: 4px }
+  .compare[open] summary { height: 38px }
+  .budget { padding-bottom: 4px }
+  .footnote { padding-bottom: 6px; min-height: 26px }
+  .route-stops .stop { min-height: 52px }
+  .table { padding-bottom: 6px }
+}
+@media (max-width: 1130px) {
+  .factor { grid-template-columns: 56px 1fr 50px }
+  .progress { grid-template-columns: repeat(8,1fr) }
+  .presets { gap: 4px }
+  .presets button { padding-inline: 7px }
+  .footnote small { display: none }
+}
+@media (max-width: 1010px) {
+  .budget { gap: 8px }
+  .presets button { padding-inline: 5px }
+  .evidence { gap: 16px }
+  .crop { width: 85px }
+  .lock { padding-inline: 4px }
+  .facility { font-size: 15px }
+  .lock .icon { display: none }
+  .progress-foot { gap: 10px }
+  .progress-foot, .footnote { flex-wrap: wrap }
+}
+@media (max-width: 760px) {
+  .progress { grid-template-columns: repeat(5,1fr) }
+  .budget { flex-wrap: wrap }
+  .presets { width: 100% }
+  .params, .footnote .delta, .mapleft #measure { display: none }
+  .row strong { font-size: 12px }
+  .row, .coverage b, .coverage small, .brief b, .brief { font-size: 12px }
+  .presets button { flex: 1 }
+  .legend { font-size: 12px; gap: 5px }
+  .ramp i { width: 13px }
+  .trailing { display: flex; height: auto; position: fixed; right: 268px; top: 117px; padding: 0; box-shadow: none }
+  .trailing .save { height: 34px; font-size: 12px; padding-inline: 9px; background: var(--raised); color: var(--mint) }
+  .trailing .save svg { display: none }
+}
+@media (max-width: 670px) {
+  .trailing { top: 110px; bottom: auto; right: 12px }
+  body:has(aside.show) .trailing { display: none }
+  .compass { display: none }
+  .brief > span:nth-child(4) { display: none }
+  .progress-foot { font-size: 12px }
+  .zoom { bottom: 82px }
+  .credits { font-size: 11px; bottom: 4px }
+  .mapleft, .mapright { top: 10px }
+  .marker { width: 25px; height: 25px }
+  .mapleft .tool { font-size: 12px; height: 34px }
+  header { grid-template-columns: min(45vw,180px) 1fr }
+}

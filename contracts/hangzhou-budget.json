@@ -1,0 +1,15 @@
+{
+  "name": "杭州五点格心基准",
+  "bounds": {"north": 30.278211153110348, "south": 30.26777788528339, "west": 120.12086391448976, "east": 120.14313697814943},
+  "rows": 3, "cols": 5, "start": 1, "cells": [15, 3, 2, 6, 7], "speed": 4, "dwellSeconds": 60,
+  "cases": [
+    {"budget": 58, "strategy": "entered", "must": [], "count": 1, "minutes": 57.33},
+    {"budget": 58, "strategy": "nearest", "must": [], "count": 4, "minutes": 41.27},
+    {"budget": 58, "strategy": "smart", "must": [], "count": 4, "minutes": 37.70},
+    {"budget": 58, "strategy": "smart", "must": [15], "count": 1, "minutes": 57.33},
+    {"budget": 59, "strategy": "smart", "must": [15], "count": 2, "minutes": 58.92},
+    {"budget": 61, "strategy": "smart", "must": [15], "count": 3, "minutes": 60.65},
+    {"budget": 63, "strategy": "smart", "must": [15], "count": 4, "minutes": 62.89},
+    {"budget": 68, "strategy": "smart", "must": [15], "count": 5, "minutes": 67.46}
+  ]
+}

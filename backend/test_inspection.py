@@ -37,6 +37,27 @@ class SnapshotTest(unittest.TestCase):
             self.assertEqual(image.getpixel((0, 0)), (64, 192, 0, 255))
             self.assertEqual(image.getpixel((383, 383)), (191, 63, 2, 255))
 
+    def test_hangzhou_optional_classifier_outage_keeps_all_15_cells_usable(self):
+        bounds = dict(north=30.278211153110348, south=30.26777788528339,
+                      west=120.12086391448976, east=120.14313697814943)
+        tile = io.BytesIO()
+        Image.new("RGB", (256, 256), "white").save(tile, "PNG")
+
+        def timeout(_):
+            raise TimeoutError("offline")
+
+        def capture(classifier):
+            return snapshot(bounds, 16, 3, 5, lambda *_: tile.getvalue(),
+                            lambda points: [20.] * len(points), classifier)["cells"]
+
+        original, failed = capture(None), capture(timeout)
+        self.assertEqual([c["id"] for c in failed if not c["missing"]], list(range(1, 16)))
+        self.assertEqual([c["center"] for c in failed], [c["center"] for c in original])
+        self.assertTrue(all(c["classification_status"] == "not_requested" for c in original))
+        self.assertTrue(all(c["classification_status"] == "failed" and c["cover"] is None for c in failed))
+        self.assertTrue(all(c["classification_status"] == "success" and c["cover"] == "植被"
+                            for c in capture(lambda _: "植被")))
+
     def test_failed_classification_keeps_all_positions(self):
         def classify(_):
             raise ValueError("test classification failed")
@@ -44,7 +65,9 @@ class SnapshotTest(unittest.TestCase):
         data = snapshot(self.bounds, 3, 6, 3, self.tile, lambda _: None, classify)
         cells = data["cells"]
         self.assertEqual([c["id"] for c in cells], list(range(1, 19)))
-        self.assertEqual(cells[0]["missing"], "地表识别缺失")
+        self.assertIsNone(cells[0]["missing"])
+        self.assertEqual(cells[0]["classification_status"], "failed")
+        self.assertEqual(cells[3]["classification_status"], "not_requested")
         self.assertEqual(cells[3]["missing"], "影像缺失")
         self.assertTrue(all(c["cover"] is None and c["elevation_m"] is None for c in cells))
 
