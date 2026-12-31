@@ -163,7 +163,8 @@ class EvidenceVersions(EvidenceFixture, unittest.TestCase):
         self.addCleanup(engine.dispose)
         additions = {"terrain_report_files", "evidence_branches", "evidence_revisions",
                      "review_drafts", "review_advice", "detail_studies", "inspection_handoffs",
-                     "inspection_run_temporary_points"}
+                     "inspection_run_temporary_points", "field_issues", "field_assignments",
+                     "field_events", "inspection_timing", "field_dispatches", "inspection_execution_events"}
         old = [t for t in Base.metadata.sorted_tables if t.name not in additions]
         Base.metadata.create_all(engine, tables=old)
         with engine.begin() as conn:

@@ -94,10 +94,11 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
+import { returnPath } from '../shared/auth/returnPath'
 import { useUserStore } from '../stores/userStore'
 
-const router = useRouter()
+const router = useRouter(), route = useRoute()
 const userStore = useUserStore()
 
 const loginUsername = ref('')
@@ -139,7 +140,7 @@ const handleLogin = async () => {
   try {
     await userStore.login(loginUsername.value, loginPassword.value)
     console.log('登录成功，跳转到仪表板')
-    router.push('/dashboard/map-analysis')
+    await router.replace(returnPath(route.query.redirect))
   } catch (error) {
     console.error('登录失败:', error)
     loginError.value = (error as Error).message || '登录失败，请检查用户名和密码'

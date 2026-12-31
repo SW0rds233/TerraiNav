@@ -5,7 +5,7 @@
     </template>
     <template #actions>
       <span class="tn-status">{{ status }}</span>
-      <router-link v-if="reportId" class="tn-primary" to="/dashboard/history"><DeskIcon name="history" />返回历史</router-link>
+      <router-link v-if="reportId" class="tn-primary" to="/dashboard/history?tab=terrain"><DeskIcon name="history" />返回历史</router-link>
       <button v-else-if="result" class="tn-primary" :disabled="saving || retrying !== null || review.busy || local.run.running" @click="restart"><DeskIcon name="area" />重新选区</button>
       <button v-else class="tn-primary" :disabled="busy || !cells.length" @click="canSubmit ? submit() : settings()">
         <DeskIcon name="layers" />{{ busy ? percent + '%' : canSubmit ? '开始分析' : '连接模型' }}
@@ -23,7 +23,7 @@
     </template>
 
     <template #map>
-      <TerrainMapStage ref="map" :original="original" :tile-source="tileSource" :region="region" :bounds="bounds"
+      <TerrainMapStage ref="map" :archive-only="!!reportId" :original="original" :tile-source="tileSource" :region="region" :bounds="bounds"
         :cells="cells" :result="result" :rows="rows" :cols="cols" :start="start" :selected="selected?.id"
         :before="review.previous" :must="review.summary?.must" :marked="review.visible && review.multiple ? review.selectedIds : undefined"
         @bounds="viewport = $event" @select="choose" @error="error = $event" />
@@ -235,6 +235,12 @@ watch(source, (data, previous) => {
   if (!data) expanded.value = false
   else if (!previous) {
     overview()
+    const target = Number(entry.cell)
+    if (reportId && Number.isInteger(target) && data.cells[target-1]) {
+      selectParent(target)
+      inspector.value?.showDetail()
+      shell.value?.showPanel()
+    }
     if (reportId && (entry.review === '1' || entry.branch)) {
       shell.value?.showPanel()
       if (typeof entry.branch === 'string' && /^[0-9a-f]{32}$/.test(entry.branch)) {

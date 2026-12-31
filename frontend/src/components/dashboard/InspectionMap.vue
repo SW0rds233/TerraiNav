@@ -1,5 +1,5 @@
 <template>
-  <MapSelector ref="selector" :region="snapshot?.bounds" @update:bounds="emit('bounds', $event)" />
+  <MapSelector ref="selector" :archive-only="archiveOnly" :region="snapshot?.bounds" @update:bounds="emit('bounds', $event)" />
 </template>
 
 <script setup lang="ts">
@@ -13,6 +13,7 @@ import { tag } from '@/features/planning/stops'
 import type { Cell, Position } from './inspectionPlan'
 
 const props = defineProps<{
+  archiveOnly?: boolean
   snapshot: Snapshot | null
   viewport: Bounds | null
   rows: number

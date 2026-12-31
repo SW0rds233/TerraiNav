@@ -1,0 +1,12 @@
+{
+  "name": "杭州西湖 · 格 08 护栏现场执行",
+  "steps": [
+    {"action":"start", "at":"2026-12-31T08:00"},
+    {"action":"arrive", "point":1, "at":"2026-12-31T08:14"},
+    {"action":"pause", "at":"2026-12-31T08:15", "note":"等待现场开放"},
+    {"action":"resume", "at":"2026-12-31T08:20"},
+    {"action":"finish", "point":1, "at":"2026-12-31T08:22", "note":"标识交下一班核实"},
+    {"action":"return", "at":"2026-12-31T08:37"}
+  ],
+  "expected": {"totalSeconds":2220, "travelSeconds":1740, "staySeconds":180, "pauseSeconds":300, "returnSeconds":900}
+}

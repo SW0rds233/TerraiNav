@@ -102,7 +102,7 @@ export function useCandidates(api: Pick<typeof handoffService,'catalog' | 'creat
     finally { if (!signal.aborted) busy.value = false }
   }
 
-  return reactive({ visible, data, focus, busy, error, choices, history, selected, active, summary, dirty,
+  return reactive({ source: computed(ctx.source), visible, data, focus, busy, error, choices, history, selected, active, summary, dirty,
     open, undo, toggle, requireVisit, disposition, send })
 }
 export type Candidates = ReturnType<typeof useCandidates>

@@ -7,6 +7,7 @@
       <span v-else class="tn-amber">未采纳</span>
     </div>
     <div ref="scroll" class="tn-scroll">
+      <EvidenceChecks v-if="view && !review.preview && !review.busy" :cell="cellId" />
       <section v-if="review.error || review.message" class="tn-section">
         <p v-if="review.error" role="alert" class="tn-amber">{{ review.error }}</p>
         <p v-else role="status" class="tn-mint">{{ review.message }}</p>
@@ -107,6 +108,7 @@
 </template>
 
 <script setup lang="ts">
+import EvidenceChecks from '../field/EvidenceChecks.vue'
 import { computed, ref, watch } from 'vue'
 import type { TerrainResult } from '@/components/dashboard/terrainGrid'
 import type { Review } from './useReview'

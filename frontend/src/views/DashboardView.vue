@@ -1,4 +1,8 @@
 <template>
+  <div v-if="expired" role="alert" class="session-expired">
+    登录已过期，请先保留未提交的内容。
+    <router-link :to="{ name:'login',query:{ redirect:route.fullPath, reauth:'1' } }">重新登录并返回</router-link>
+  </div>
   <router-view v-if="route.meta.workbench" v-slot="{ Component }">
     <KeepAlive :max="3">
       <component :is="Component" :key="route.fullPath" />
@@ -86,11 +90,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount } from 'vue'
+import { expired } from '../components/dashboard/inspectionHistory'
 import { useRoute } from 'vue-router'
 import { useUserStore } from '../stores/userStore'
 
 const route = useRoute()
+onBeforeUnmount(() => { expired.value = false })
 const userStore = useUserStore()
 
 // 计算当前页面标题
@@ -102,6 +108,11 @@ const currentTitle = computed(() => {
 </script>
 
 <style scoped>
+.session-expired {
+  position: fixed; z-index: 2000; top: 10px; left: 50%; transform: translateX(-50%);
+  padding: 10px 16px; border-radius: 6px; color: #512c08; background: #ffebcb;
+}
+.session-expired a { color: #174c56; text-decoration: underline; }
 .dashboard-layout {
   display: flex;
   min-height: calc(100vh - 70px);

@@ -8,8 +8,8 @@ import type { useInspectionRun } from './useInspectionRun'
 export function useFacilitySelection(run: ReturnType<typeof useInspectionRun>,
                                      showPanel: () => void, focusHeading: () => void) {
   const { locked, data, version, facilities, located, visibleFacilities, feedback, busy, pointInfo,
-    pointLabel, start, ids, due, savingResult, resultError } = run
-  const configuring = ref(!run.runId)
+    pointLabel, start, ids, due, savingResult } = run
+  const configuring = ref(!run.runId && !run.queueId)
   const picker = ref<{ cell: number | null; position: Position | null } | null>(null)
   const pickerError = ref('')
   const pickerFacilities = computed(() => visibleFacilities.value
@@ -48,7 +48,6 @@ export function useFacilitySelection(run: ReturnType<typeof useInspectionRun>,
     showPanel()
     picker.value = null
     activePoint.value = id
-    resultError.value = ''
     focusHeading()
   }
   function removePoint(id: number) {
@@ -89,6 +88,10 @@ export function useFacilitySelection(run: ReturnType<typeof useInspectionRun>,
 
   function toggleDue(id: number) {
     if (locked || busy.value || run.sample) return
+    if (run.queue.fieldRefs.value.some(i => i.point === id)) {
+      feedback.value = '今日队列带入的复查须保留到期标记。'
+      return
+    }
     due.value = due.value.includes(id) ? due.value.filter(point => point !== id) : [...due.value, id]
     feedback.value = pointLabel(id) + (due.value.includes(id) ? '已标记到期。' : '已取消到期标记。')
   }
@@ -104,7 +107,6 @@ export function useFacilitySelection(run: ReturnType<typeof useInspectionRun>,
   function select(cell: Cell, position: Position) {
     if (busy.value || savingResult.value) return
     if (version.value !== 1 && data.value) cell = containingCell(data.value.cells, ...position) ?? cell
-    resultError.value = ''
     feedback.value = '格 ' + cell.id + ' · ' + (cell.cover ?? (cell.classification_status === 'failed' ? '地表识别失败' : '无地表分类')) + ' · ' +
       (cell.elevation_m === null ? '高程缺失' : cell.elevation_m + ' m')
     if (cell.missing) { feedback.value += ' · ' + cell.missing; return }

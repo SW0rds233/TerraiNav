@@ -75,6 +75,10 @@ export const useUserStore = defineStore('user', () => {
       })
 
       if (response.data.success) {
+        if (user.value.id && user.value.id !== response.data.user.id) {
+          localStorage.removeItem('terrainav_session_token')
+          localStorage.removeItem('terrainav_api_key')
+        }
         isAuthenticated.value = true
 
         const userData = response.data.user
@@ -96,6 +100,7 @@ export const useUserStore = defineStore('user', () => {
         throw new Error(response.data.error || '登录失败')
       }
     } catch (error: unknown) {
+      if (axios.isAxiosError(error) && !error.response) throw new Error('无法连接本地服务，暂时不能登录。请检查后端是否启动。')
       console.error('登录失败:', error)
       const err = error as Error
       const axiosError = error as { response?: { data?: { error?: string } } }

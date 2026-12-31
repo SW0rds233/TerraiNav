@@ -1,5 +1,5 @@
 <template>
-  <TerrainMap ref="map" :tile-source="tileSource" :region="region" :cells="cells" :result="result"
+  <TerrainMap ref="map" :archive-only="archiveOnly" :tile-source="tileSource" :region="region" :cells="cells" :result="result"
     :original="original" :start="start" :selected="selected" :before="before"
     :marked="marked" :must="must"
     v-bind="layers" @bounds="emit('bounds', $event)" @select="emit('select', $event)" />
@@ -61,6 +61,7 @@ const props = defineProps<{
   before?: TerrainResult
   marked?: number[]
   must?: number[]
+  archiveOnly?: boolean
   tileSource: string
   region?: Bounds
   bounds: Viewport | null

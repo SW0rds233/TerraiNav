@@ -1,6 +1,6 @@
 <template>
   <div ref="container" class="tn-leaflet"></div>
-  <form class="tn-float tn-search" role="search" @submit.prevent="doSearch">
+  <form v-if="!archiveOnly" class="tn-float tn-search" role="search" @submit.prevent="doSearch">
     <button aria-label="搜索位置"><DeskIcon name="pin" /></button>
     <input v-model="searchText" placeholder="地名或纬度,经度" aria-label="定位到地名或纬度,经度" />
   </form>
@@ -20,7 +20,7 @@ import DeskIcon from './DeskIcon.vue'
 import type { Bounds } from './facilities'
 import { extent } from './mapLayers'
 
-const props = withDefaults(defineProps<{ tileSource?: string; region?: Bounds }>(), { tileSource: 'esri' })
+const props = withDefaults(defineProps<{ tileSource?: string; region?: Bounds; archiveOnly?: boolean }>(), { tileSource: 'esri' })
 const emit = defineEmits<{ 'update:bounds': [bounds: Bounds & {zoom: number}] }>()
 const container = ref<HTMLDivElement | null>(null)
 const initial: L.LatLngTuple = [30.273, 120.132]
@@ -77,6 +77,7 @@ function getTileUrl(source: string): string {
 function swapTileLayer(source: string) {
   if (!mapInstance) return
   if (tileLayer) mapInstance.removeLayer(tileLayer)
+  if (props.archiveOnly) return
   tileLayer = L.tileLayer(getTileUrl(source), {
     attribution: source === 'demcontour'
       ? '© Open-Meteo DEM | TerraiNav'
@@ -127,7 +128,7 @@ onMounted(() => {
   emitBounds()
 })
 onActivated(resize)
-watch(() => props.tileSource, swapTileLayer)
+watch(() => [props.tileSource, props.archiveOnly], () => swapTileLayer(props.tileSource))
 onBeforeUnmount(() => {
   observer?.disconnect()
   mapInstance?.remove()

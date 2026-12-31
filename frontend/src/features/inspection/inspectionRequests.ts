@@ -1,6 +1,7 @@
+import type { Followup } from '../field/types'
 import axios from 'axios'
 import { accountHeaders, service } from '@/shared/http/client'
-import { runs } from '@/components/dashboard/inspectionHistory'
+import { requestError, runs } from '@/components/dashboard/inspectionHistory'
 import type { Plan, Settings, TemporaryPoint } from '../planning/types'
 import type { Brief } from '../handoff/types'
 import type { PointResult } from '@/components/dashboard/inspectionResults'
@@ -14,6 +15,7 @@ export interface SavedRun {
   planning?: Settings
   plan?: Plan
   temporary?: TemporaryPoint[]
+  followups?: Followup[]
   handoff?: Brief
   due: number[]; speed: number; budget: number; classified: boolean
   pointInfo?: Record<number, PointInfo>
@@ -42,9 +44,14 @@ export async function fetchInspectionSnapshot(request: SnapshotRequest, signal: 
 }
 
 export async function loadInspectionRun(id: string, locked: boolean, signal: AbortSignal) {
+  let resultError = ''
   const [{ data: record }, { data: results }] = await Promise.all([
     runs.get<SavedRun>(id, { signal }),
-    runs.get<PointResult[]>(id + '/results', { signal }),
+    runs.get<PointResult[]>(id + '/results', { signal }).catch(error => {
+      if (!locked) throw error
+      resultError = requestError(error)
+      return { data: [] }
+    }),
   ])
   if (![1, 2, 3].includes(record.version)) throw new Error('未知任务版本')
   if (record.version === 3 && (!record.plan?.selected || !record.planning || !record.temporary)) {
@@ -54,5 +61,5 @@ export async function loadInspectionRun(id: string, locked: boolean, signal: Abo
   const facilities = !locked
     ? (await runs.get<Facility[]>('facilities', { signal })).data
     : record.facilities ?? []
-  return { record, results, facilities }
+  return { record, results, facilities, resultError }
 }

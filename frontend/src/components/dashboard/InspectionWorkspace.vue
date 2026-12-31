@@ -10,12 +10,12 @@
         <DeskIcon name="plus" />复制并调整
       </router-link>
       <router-link v-else-if="sample" class="tn-primary" :to="{ name: 'map-analysis' }">退出试算</router-link>
-      <button v-else class="tn-primary" :disabled="!taskName || !planner.canFreeze || busy" @click="save">
+      <button v-else class="tn-primary" :disabled="!taskName || !planner.canFreeze || busy || (!!queueId && !batch?.refs.length)" @click="save">
         <DeskIcon name="save" />冻结并保存
       </button>
     </template>
     <template #rail>
-      <button v-if="!locked && !sample" :disabled="!!handoffId && !data" :aria-pressed="configuring" @click="configure"><DeskIcon name="area" />选区</button>
+      <button v-if="!locked && !sample && !queueId" :disabled="!!handoffId && !data" :aria-pressed="configuring" @click="configure"><DeskIcon name="area" />选区</button>
       <button v-if="version !== 1 && !sample" :disabled="!data || busy" :aria-pressed="!!picker" @click="showLibrary">
         <DeskIcon name="pin" />设施库
       </button>
@@ -23,7 +23,7 @@
     </template>
 
     <template #map>
-      <InspectionMap ref="selector" :snapshot="data" :viewport="pendingBounds ?? bounds" :rows="rows" :cols="cols"
+      <InspectionMap ref="selector" :archive-only="locked || !!queueId" :snapshot="data" :viewport="pendingBounds ?? bounds" :rows="rows" :cols="cols"
         :grid="grid" :imagery="imagery" :start="start?.id ?? null" :active="activePoint" :legacy="version === 1"
         :selected-cells="selectedCells" :due-cells="dueCells" :facilities="markers"
         :selected="ids" :required="required" :due="reviewPoints" :visits="visits" :deferred="deferred" :routes="routes"
@@ -44,6 +44,7 @@
       </div>
       <div class="tn-float tn-legend">
         <template v-if="data">
+          <span v-if="locked || queueId">归档快照</span>
           <span><i class="tn-dot white"></i>起点 {{ start?.id ?? '待选' }}</span>
           <span v-if="strategy.showRoute && routes.length"><i class="tn-dot"></i>{{ version === 3 ? '直连估算' : strategy.both ? '例行巡查' : current?.name }}</span>
           <span v-if="strategy.both && strategy.showRoute" class="tn-amber">┄ 到期复查</span>
@@ -86,8 +87,10 @@
     </header>
     <p v-if="error" class="tn-error" role="alert">{{ error }}</p>
     <div class="tn-scroll">
+      <FieldSummary v-if="locked && data" :visits="visits" :frozen="version === 3" @inspect="inspect" />
+      <TodayDraft v-if="batch || frozen.length" :batch="batch" :frozen="frozen" />
       <TransferItems v-if="brief" :brief="brief" :planning="version === 3" :points="data ? ids : brief.points" :required="data ? required : brief.must" />
-      <p v-if="handoffId && !data && !busy" class="tn-section tn-muted">无法恢复对应快照，未自动替换为新选区。<router-link to="/dashboard/history">查看历史</router-link></p>
+      <p v-if="(handoffId || queueId || locked) && !data && !busy" class="tn-section tn-muted">无法恢复对应快照，未自动替换为新选区。<router-link to="/dashboard/history">查看历史</router-link></p>
       <form v-else-if="configuring && (!handoffId || data)" class="tn-section tn-stack" @submit.prevent="capture(false)">
         <p>调整地图视野后固定范围，后续缩放不会移动检查点。</p>
         <div class="tn-pair">
@@ -129,7 +132,10 @@
                 <strong>{{ pointInfo[id]?.name || (version === 1 ? '检查点 ' + id : tag(id)) }}</strong>
                 <small><span v-if="required.includes(id)" class="tn-amber">必查 · </span>{{ version === 1 ? '' : tag(id) + ' · ' }}格 {{ gridOf(id) }} {{ results[id]?.status || '' }}</small>
               </span>
-              <small :class="{ 'tn-amber': deferred.includes(id) }">{{ deferred.includes(id) ? '顺延' : reviewPoints.includes(id) ? '到期' : version === 3 ? planner.draft.settings.dwell[id] + ' 秒' : '例行' }}</small>
+              <small v-if="locked && execution.skipped.includes(id)" class="tn-amber">已跳过</small>
+              <small v-else-if="locked && execution.finished.includes(id)" class="tn-mint">已离站</small>
+              <small v-else-if="locked && execution.current === id && execution.state !== 'cancelled'" class="tn-mint">在站</small>
+              <small v-else :class="{ 'tn-amber': deferred.includes(id) }">{{ deferred.includes(id) ? '顺延' : reviewPoints.includes(id) ? '到期' : version === 3 ? planner.draft.settings.dwell[id] + ' 秒' : '例行' }}</small>
             </button>
           </li>
         </ul>
@@ -147,8 +153,8 @@
           :sample="sample" :visitable="version !== 3 || !activePoint || visits.includes(activePoint)"
           @release="release" @relock="run.relock" :active-point="activePoint" :active-info="activeInfo" :locked="locked"
           :cell="activePoint ? gridOf(activePoint) : undefined" :version="version"
-          :due="activePoint !== null && due.includes(activePoint)" :result="activePoint ? results[activePoint] : undefined"
-          :saving-result="savingResult" :result-error="resultError" @close="closeDetails" @save="saveResult"
+          :due="activePoint !== null && due.includes(activePoint)"
+          :linked="!!activePoint && fieldRefs.some(i => i.point === activePoint)" @close="closeDetails"
           @toggle-due="toggleDue" @remove="removePoint" />
     </div>
     <footer v-if="data" class="tn-section tn-stack">
@@ -157,7 +163,7 @@
         <strong>{{ shown.distance.toFixed(0) }} m · {{ shown.minutes.toFixed(2) }} min</strong>
         <button @click="expanded = !expanded">策略对比 <DeskIcon name="up" /></button>
       </div>
-      <router-link v-if="locked" class="tn-outline" to="/dashboard/history">返回历史记录</router-link>
+      <router-link v-if="locked" class="tn-outline" to="/dashboard/history?tab=runs">返回巡查任务</router-link>
       <button v-else-if="!configuring && !sample && version !== 1" class="tn-outline" :disabled="busy" @click="showLibrary">
         <DeskIcon name="plus" />从设施库添加
       </button>
@@ -175,6 +181,9 @@ import InspectionMap from './InspectionMap.vue'
 import FacilityPicker from './FacilityPicker.vue'
 import InspectionStrategyPanel from '@/features/inspection/InspectionStrategyPanel.vue'
 import PointDetails from '@/features/inspection/PointDetails.vue'
+import { fieldKey } from '@/features/field/context'
+import FieldSummary from '@/features/field/FieldSummary.vue'
+import TodayDraft from '@/features/field/TodayDraft.vue'
 import TransferItems from '@/features/handoff/TransferItems.vue'
 import BudgetPanel from '@/features/planning/BudgetPanel.vue'
 import PlanSummary from '@/features/planning/PlanSummary.vue'
@@ -195,14 +204,18 @@ const selector = ref<InstanceType<typeof InspectionMap> | null>(null)
 const details = ref<InstanceType<typeof PointDetails> | null>(null)
 const pointList = ref<HTMLUListElement | null>(null)
 const handoffId = runId ? '' : String(route.query.handoff || '')
-const sample = !runId && !handoffId && route.query.sample === 'hangzhou'
-const run = useInspectionRun(runId, locked, handoffId, sample)
+const queueId = runId || handoffId ? '' : String(route.query.queue || '')
+const sample = !runId && !handoffId && !queueId && route.query.sample === 'hangzhou'
+const run = useInspectionRun(runId, locked, handoffId, sample, queueId)
+const { batch, frozen, fieldRefs } = run.queue
+provide(fieldKey, run.field)
+const execution = computed(() => run.field.progress.view)
 const { planner, markers } = run
 provide(planningKey, planner)
 const brief = computed(() => projectBrief(run.brief.value, planner.draft))
 const {
   required, taskName, pendingBounds, bounds, rows, cols, classify, busy, error, feedback, data, version, visibleFacilities,
-  gridOf, stopOf, start, ids, due, results, savingResult, resultError, reviewPoints, saveResult, pointInfo,
+  gridOf, stopOf, start, ids, due, results, savingResult, reviewPoints, pointInfo,
   pointLabel, available, strategy, validParams, comparisons, current, reviewLabel, visits, deferred, routes,
   selectOrder, selectedCells, dueCells, displayIds, capturedClassification, classificationFailures,
 } = run
@@ -245,8 +258,8 @@ onMounted(async () => {
   tool.value = start.value ? 'point' : 'start'
   if (sample) expanded.value = true
   const focusPoint = Number(route.query.point)
-  if (locked && ids.value.includes(focusPoint)) activePoint.value = focusPoint
   selector.value?.fit(data.value.bounds)
+  if (locked && ids.value.includes(focusPoint)) inspect(focusPoint)
 })
 
 async function save() {

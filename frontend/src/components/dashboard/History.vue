@@ -1,36 +1,12 @@
 <template>
   <div class="history-page">
-    <div class="page-header">
-      <h2>历史记录</h2>
-      <p>查看所有已完成的巡逻分析任务</p>
-    </div>
-
-    <section class="history-content">
-      <section v-if="!runError && !runLoading" aria-label="到期复查清单">
-        <h3>到期复查清单</h3>
-        <p v-if="!dueReviews.length">暂无已到期的回填预约。</p>
-        <ul v-else>
-          <li v-for="r in dueReviews" :key="r.run + ':' + r.point">
-            <router-link :to="{name:'map-analysis',query:{run:r.run,point:r.point}}">
-              {{ r.name || '检查点' }}（{{ r.cell ?? r.point }}号格）</router-link>
-            · {{ r.task }} · {{ r.reviewDate }}
-          </li>
-        </ul>
-      </section>
-      <h3>双任务巡查</h3>
-      <p v-if="runError">{{ runError }} <button class="btn" @click="loadRuns">重试</button></p>
-      <p v-else-if="runLoading">加载中…</p>
-      <p v-else-if="!savedRuns.length">暂无已保存的双任务巡查。</p>
-      <article v-for="r in savedRuns" :key="r.id" class="history-item">
-        <div class="history-info"><h3>{{ r.name }}</h3><p>{{ formatTime(r.created) }}</p>
-          <div class="history-actions">
-            <router-link class="btn" :to="{name:'map-analysis',query:{run:r.id}}">打开记录</router-link>
-            <router-link class="btn" :to="{name:'map-analysis',query:{copy:r.id}}">复制并调整</router-link>
-          </div>
-        </div>
-      </article>
-    </section>
-    <div class="history-content">
+    <nav class="field-tabs" aria-label="历史类别">
+      <router-link v-for="t in tabs" :key="t.id" :to="{ name:'history', query:{ tab:t.id } }"
+        :aria-current="tab === t.id ? 'page' : 'false'">{{ t.title }}</router-link>
+    </nav>
+    <FacilityArchive v-if="tab === 'facility'" />
+    <InspectionHistory v-else-if="tab !== 'terrain'" :show-queue="tab === 'queue'" />
+    <div v-else class="history-content">
       <h3>地形分析记录</h3>
       <div v-if="loading" class="loading-state">
         <p>加载中...</p>
@@ -123,30 +99,22 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
+import { ref, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import FacilityArchive from '@/features/field/FacilityArchive.vue'
+import InspectionHistory from '@/features/field/InspectionHistory.vue'
+import { requestError } from './inspectionHistory'
+import '@/features/field/history.css'
 import { useUserStore } from '../../stores/userStore'
 import axios from 'axios'
 import { isReportPath, useReportMedia } from '@/shared/http/useReportMedia'
 import { accountHeaders, readReportFile, service as API_BASE_URL } from '@/shared/http/client'
-import { runs, requestError } from './inspectionHistory'
-import { useInspectionDay } from './inspectionResults'
-
-const today = useInspectionDay()
-const scheduled = ref<{run:string; task:string; point:number; cell?: number; name:string; reviewDate:string}[]>([])
-const dueReviews = computed(() => scheduled.value.filter(r => r.reviewDate <= today.value))
-const savedRuns = ref<{id:string; name:string; created:string}[]>([])
-const runError = ref(''), runLoading = ref(true)
-async function loadRuns() {
-  runLoading.value = true
-  runError.value = ''
-  try {
-    const [list, reviews] = await Promise.all([runs.get(''), runs.get('scheduled')])
-    savedRuns.value = list.data
-    scheduled.value = reviews.data
-  }
-  catch (err) { runError.value = requestError(err) }
-  finally { runLoading.value = false }
-}
+const tabs = [
+  { id:'queue', title:'今日队列' }, { id:'runs', title:'巡查任务' },
+  { id:'facility', title:'设施档案' }, { id:'terrain', title:'地形分析' },
+]
+const query = useRoute().query
+const tab = query.facility ? 'facility' : tabs.find(t => t.id === query.tab)?.id ?? 'queue'
 
 interface HistoryTask {
   id: number
@@ -195,8 +163,7 @@ const heatOpacity = ref(60)
 const overlayOpacity = ref(100)
 
 onMounted(() => {
-  loadRuns()
-  loadHistories()
+  if (tab === 'terrain') void loadHistories()
 })
 
 const reportFile = useReportMedia(() => historyTasks.value.flatMap(task =>
@@ -269,8 +236,7 @@ const loadHistories = async () => {
     }
   } catch (err) {
     console.error('加载历史记录失败:', err)
-    const axiosError = err as AxiosError
-    error.value = axiosError?.response?.data?.error || (err as Error).message || '加载失败'
+    error.value = requestError(err)
   } finally {
     loading.value = false
   }
@@ -338,23 +304,6 @@ const deleteHistory = async (task: HistoryTask) => {
 <style scoped>
 .history-page {
   padding: 1rem;
-}
-
-.page-header {
-  margin-bottom: 2rem;
-  padding-bottom: 1rem;
-  border-bottom: 1px solid #e5e7eb;
-}
-
-.page-header h2 {
-  font-size: 1.8rem;
-  color: #1a2980;
-  margin-bottom: 0.5rem;
-}
-
-.page-header p {
-  color: #6b7280;
-  font-size: 1rem;
 }
 
 .history-content {

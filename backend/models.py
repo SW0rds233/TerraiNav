@@ -83,6 +83,80 @@ class InspectionResult(Base):
                     revision=self.revision)
 
 
+class FieldIssue(Base):
+    """One independently actionable observation. Its original point and evidence never move."""
+    __tablename__ = "field_issues"
+    __table_args__ = (UniqueConstraint("origin_run", "origin_point", "source_key"),)
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    origin_run = Column(String(36), ForeignKey("inspection_runs.id"), nullable=False)
+    origin_point = Column(Integer, nullable=False)
+    source_key = Column(String(180), nullable=False)
+    facility_id = Column(Integer, ForeignKey("inspection_facilities.id"), index=True)
+    cell = Column(Integer, nullable=False)
+    point_name = Column(String(60), nullable=False)
+    label = Column(Text, nullable=False)
+    history_id = Column(Integer, index=True)
+    evidence = Column(Text)
+    status = Column(String(20), nullable=False, default="待核验")
+    verdict = Column(String(20), nullable=False, default="未核实")
+    anomaly = Column(Integer, nullable=False, default=0)
+    review_date = Column(Date, index=True)
+    note = Column(Text, nullable=False, default="")
+    revision = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow)
+
+
+class FieldAssignment(Base):
+    """A frozen visit may carry several existing issues without cloning their lifecycles."""
+    __tablename__ = "field_assignments"
+    run_id = Column(String(36), ForeignKey("inspection_runs.id"), primary_key=True)
+    issue_id = Column(Integer, ForeignKey("field_issues.id"), primary_key=True, index=True)
+    point = Column(Integer, nullable=False)
+    base_revision = Column(Integer, nullable=False)
+
+
+class FieldDispatch(Base):
+    """One live repeat visit per issue. Historical assignments are retained separately."""
+    __tablename__ = "field_dispatches"
+    issue_id = Column(Integer, ForeignKey("field_issues.id"), primary_key=True)
+    run_id = Column(String(36), ForeignKey("inspection_runs.id"), nullable=False, index=True)
+
+
+class FieldEvent(Base):
+    __tablename__ = "field_events"
+    issue_id = Column(Integer, ForeignKey("field_issues.id"), primary_key=True)
+    revision = Column(Integer, primary_key=True)
+    run_id = Column(String(36), ForeignKey("inspection_runs.id"), nullable=False, index=True)
+    point = Column(Integer, nullable=False)
+    status = Column(String(20), nullable=False)
+    verdict = Column(String(20), nullable=False)
+    note = Column(Text, nullable=False)
+    review_date = Column(Date)
+    # Pre-field aggregate results did not store a timestamp. Keep the original time unknown.
+    recorded_at = Column(DateTime)
+
+
+class ExecutionEvent(Base):
+    """One ordered command per run revision. Real visit times are Beijing local minutes."""
+    __tablename__ = "inspection_execution_events"
+    run_id = Column(String(36), ForeignKey("inspection_runs.id"), primary_key=True)
+    revision = Column(Integer, primary_key=True)
+    action = Column(String(12), nullable=False)
+    point = Column(Integer)
+    at = Column(String(16), nullable=False)
+    note = Column(Text, nullable=False)
+    recorded_at = Column(DateTime, nullable=False, default=_utcnow)
+
+
+class InspectionTiming(Base):
+    __tablename__ = "inspection_timing"
+    run_id = Column(String(36), ForeignKey("inspection_runs.id"), primary_key=True)
+    revision = Column(Integer, primary_key=True)
+    payload = Column(Text, nullable=False)
+    recorded_at = Column(DateTime, nullable=False, default=_utcnow)
+
+
 class User(Base):
     __tablename__ = "users"
 

@@ -51,12 +51,24 @@
 
 [BudgetPanel.vue](../../frontend/src/features/planning/BudgetPanel.vue)展示策略和增时档位。[PlanMode.vue](../../frontend/src/features/planning/PlanMode.vue)组合分段、对照与约束提示。[PointOptions.vue](../../frontend/src/features/planning/PointOptions.vue)处理每处时间和临时绑定。[restore.ts](../../frontend/src/features/planning/restore.ts)从保存顺序还原地图，旧版格心复制成临时点。见[前端规划用例](../../frontend/tests/planning.test.mjs)、[回放用例](../../frontend/tests/frozenPlan.test.mjs)及[杭州报告](../round-e/README.md)。
 
+### F 轮现场与反馈
+
+- [工作台状态](../../frontend/src/features/field/useField.ts)按当前任务保存事项草稿与冲突版本。[点位核验](../../frontend/src/features/field/PointChecks.vue)和[事项表单](../../frontend/src/features/field/FieldItem.vue)切换时保留输入。409 只替换对应事项的服务器值，保留本地输入，选择核对后仍需显式保存。[实绩](../../frontend/src/features/field/RunTiming.vue)独立核对版本。
+- [今日队列](../../frontend/src/features/field/TodayQueue.vue)与[设施档案](../../frontend/src/features/field/FacilityArchive.vue)按需读取。[复查草稿](../../frontend/src/features/field/useToday.ts)复用归档选区，[合并与来源匹配](../../frontend/src/features/field/work.ts)只按设施编号合并到访。预览和冻结携带同一组事项版本。[本格反馈](../../frontend/src/features/field/EvidenceChecks.vue)复用 D 轮来源键，按已保存的证据版本展示。
+- [巡查历史](../../frontend/src/features/field/InspectionHistory.vue)按名称和北京时间筛选，地形记录单独加载。回看已有快照时地图跳过外部瓦片和位置搜索。无登录凭据时保留站内目标地址，登录后返回。未提交内容留在当前页面内存。见[杭州验收边界](../round-f/README.md)。
+
+### F+ 轮逐站执行
+
+- [现场摘要](../../frontend/src/features/field/FieldSummary.vue)复用工作台右栏。由[执行面板](../../frontend/src/features/field/ExecutionPanel.vue)定位当前站并打开原点位详情。[操作表单](../../frontend/src/features/field/StepEntry.vue)和[时间线](../../frontend/src/features/field/StepLog.vue)单独维护，区分已离站数、跳站数和本次回填项数。
+- [点序规则](../../frontend/src/features/field/execution.ts)从冻结顺序及已确认步骤推导下一步。[执行状态](../../frontend/src/features/field/useExecution.ts)保存待确认输入。409 时显示服务器最新状态，原输入可见，需关闭并核对下一步。页面刷新只恢复已提交内容。逐站模式与整程补录互斥。
+- [今日队列](../../frontend/src/features/field/TodayQueue.vue)单列「已安排」并跳到相应任务的点位和事项。未派查且已到期的其余事项才进入草稿。现场时间以北京时间登记，核验的服务器保存时间单列。见[F+ 杭州验收](../round-f-plus/README.md)。
+
 ## 2. 下一步按职责迁移
 
 | 优先位置 | 建议拆出 | 单独调试时给什么输入 | 必须能观察到什么 |
 |---|---|---|---|
 | [MapResultPanel.vue](../../frontend/src/components/dashboard/MapResultPanel.vue) | `EvidenceList.vue`、`CellQueue.vue` | 0 分、缺图、混合缺项、已评分与只读报告 | 分项来源、评分贡献和可用动作互相一致。补查、清单与复核选中同一格 |
-| [History.vue](../../frontend/src/components/dashboard/History.vue) | `InspectionRunList.vue`、`TerrainReportList.vue`、`ReportOverlay.vue` | 两类历史各自为空、加载失败、无原图和旧报告 | 一类失败不影响另一类。保留旧版下载、删除、回看与复制入口 |
+| [History.vue](../../frontend/src/components/dashboard/History.vue) | `TerrainReportList.vue`、`ReportOverlay.vue` | 两类历史各自为空、加载失败、无原图和旧报告 | 一类失败不影响另一类。保留旧版下载、删除、回看与复制入口 |
 | [workbench.css](../../frontend/src/components/dashboard/workbench.css) · 418 行 | 保留颜色、外壳和响应式规则，分离业务专属图例、抽屉和列表 | 桌面低高度、窄屏抽屉、展开摘要 | 顶栏和地图固定，右栏独立滚动，折叠摘要 48px。迁移样式时再做针对性视觉检查 |
 
 **拆分判断。** 当一个 Vue 文件同时决定请求顺序、业务取舍和 DOM 行为时，优先把能用样例数据单独验证的逻辑抽出。页面承担模块组合与导航。表单管理输入，组合函数管理状态变化，纯函数负责可重算结果。单个页面接近 300 行时建议复查职责，行数只作提示，不为达标增加透传文件。

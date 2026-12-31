@@ -4,6 +4,9 @@ import { requestError, runs } from '@/components/dashboard/inspectionHistory'
 import { useInspectionDay, type PointResult } from '@/components/dashboard/inspectionResults'
 import { facilityStop, locateFacilities, type Facility, type Bounds, type Snapshot } from '@/components/dashboard/facilities'
 import type { Cell, Stop } from '@/components/dashboard/inspectionPlan'
+import { fieldService } from '../field/service'
+import { useField } from '../field/useField'
+import { useToday } from '../field/useToday'
 import { usePlanner } from '../planning/usePlanner'
 import { mapStops, tag } from '../planning/stops'
 import { benchmark } from '../planning/benchmark'
@@ -14,7 +17,7 @@ import { useInspectionPlans } from './useInspectionPlans'
 import { previewRegrid } from './regrid'
 import { fetchInspectionSnapshot, loadInspectionRun, type PointInfo } from './inspectionRequests'
 
-export function useInspectionRun(runId: string, locked: boolean, handoffId = '', sample = false) {
+export function useInspectionRun(runId: string, locked: boolean, handoffId = '', sample = false, queueId = '') {
   const transfer = useTransfer(locked)
   const { brief } = transfer
   const controller = new AbortController()
@@ -32,7 +35,9 @@ export function useInspectionRun(runId: string, locked: boolean, handoffId = '',
   const ids = ref<number[]>([]), due = ref<number[]>([])
   const results = ref<Record<number, PointResult>>({})
   const pointInfo = ref<Record<number, PointInfo>>({})
-  const planner = usePlanner({ locked, sample, ids, start, data, brief, due, stopOf }, async (input, signal) => {
+  const field = useField(runId, fieldService, r => { results.value[r.point] = r })
+  const queue = useToday()
+  const planner = usePlanner({ fieldRefs: queue.fieldRefs, locked, sample, ids, start, data, brief, due, stopOf }, async (input, signal) => {
     try { return (await runs.post<Plan>('plan', input, { signal })).data }
     catch (err) { throw new Error(requestError(err)) }
   })
@@ -48,22 +53,12 @@ export function useInspectionRun(runId: string, locked: boolean, handoffId = '',
   function stopOf(id: number): Stop {
     return version.value === 1 ? data.value!.cells[id - 1]! : facilityStop(located.value.get(id)!.facility)
   }
-  const savingResult = ref(false), resultError = ref('')
+  const savingResult = computed(() => field.saving)
   const today = useInspectionDay()
   const reviewPoints = computed(() => ids.value.filter(id => {
     const r = results.value[id]
     return r ? Boolean(r.reviewDate && r.reviewDate <= today.value) : due.value.includes(id)
   }))
-  async function saveResult(value: PointResult) {
-    if (!locked || savingResult.value) return
-    savingResult.value = true
-    resultError.value = ''
-    try {
-      const { data: result } = await runs.put<PointResult>(runId + '/results/' + value.point, value)
-      results.value[result.point] = result
-    } catch (err) { resultError.value = requestError(err) }
-    finally { savingResult.value = false }
-  }
   function pointLabel(id: number) {
     const name = pointInfo.value[id]?.name.trim() || (version.value !== 1 ? located.value.get(id)?.facility.name : '')
     const cell = gridOf(id)
@@ -95,9 +90,27 @@ export function useInspectionRun(runId: string, locked: boolean, handoffId = '',
       planner.restore(r.planning, r.temporary, r.speed, r.budget)
       return
     }
-    if (!runId && !handoffId) return
+    if (!runId && !handoffId && !queueId) return
     busy.value = true
     try {
+      if (queueId) {
+        const { r, registry, draft } = await queue.load(queueId, today.value, controller.signal)
+        if (controller.signal.aborted) return
+        taskName.value = today.value + ' · 到期复查'
+        data.value = r.snapshot
+        rows.value = r.snapshot.rows
+        cols.value = r.snapshot.cols
+        facilities.value = registry
+        start.value = r.snapshot.cells[r.start-1]!
+        pointInfo.value = draft.pointInfo
+        ids.value = draft.ids
+        due.value = [...draft.ids]
+        capturedClassification.value = Boolean(r.classified)
+        planner.speed = r.speed
+        planner.budget = r.budget
+        planner.draft.controls.mode = 'due'
+        return
+      }
       if (handoffId && !runId) {
         const draft = await transfer.loadTransfer(handoffId, controller.signal)
         if (controller.signal.aborted) return
@@ -114,13 +127,15 @@ export function useInspectionRun(runId: string, locked: boolean, handoffId = '',
         feedback.value = '已带入原图和事项。冻结前请核对必查位置。'
         return
       }
-      const { record: r, results: savedResults, facilities: registry } =
+      const { record: r, results: savedResults, facilities: registry, resultError } =
         await loadInspectionRun(runId, locked, controller.signal)
       if (controller.signal.aborted) return
       const locations = locateFacilities(mapStops(registry, r.temporary ?? [], r.pointInfo ?? {}), r.snapshot)
       if (r.version !== 1 && r.points.some(id => !locations.has(id) || locations.get(id)!.cell.missing)) {
         throw new Error('无法定位任务中的检查点，原记录仍保留。')
       }
+      if (resultError) error.value = '回填摘要未取得，仍可查看快照。' + resultError
+      if (locked && r.followups) queue.frozen.value = r.followups
       brief.value = r.handoff
       version.value = r.version
       facilities.value = registry
@@ -151,13 +166,15 @@ export function useInspectionRun(runId: string, locked: boolean, handoffId = '',
       capturedClassification.value = r.classified
       taskName.value = locked ? r.name : r.name.slice(0, 195) + '（副本）'
       feedback.value = locked ? (r.version === 3 ? '' : '旧版按保存参数重算，未冻结实际方案。') :
+        r.followups?.length ? '副本只复制路线设置。要继续处理原事项，请从历史的今日队列生成复查。' :
         r.version === 1 ? '旧格心已按原坐标复制为临时点。' : '副本可调整，冻结后将新增独立记录。'
+      if (locked) void field.load()
     } catch (err) { error.value = requestError(err) }
     finally { busy.value = false }
   }
 
   async function save() {
-    if (busy.value || !planner.canFreeze || !taskName.value.trim()) return
+    if ((queueId && !queue.fieldRefs.value.length) || busy.value || !planner.canFreeze || !taskName.value.trim()) return
     const registry = ids.value.filter(i => i > 0).map(id => located.value.get(id)!.facility)
     const record = planner.freeze(taskName.value, registry, capturedClassification.value, pointInfo.value)
     if (!record) return
@@ -176,7 +193,7 @@ export function useInspectionRun(runId: string, locked: boolean, handoffId = '',
   }
 
   async function capture(sameRegion: boolean, confirmRemoval: (labels: string[]) => boolean) {
-    if (!bounds.value || busy.value || locked || sample) return
+    if (!bounds.value || busy.value || locked || sample || queueId) return
     if (![rows.value, cols.value].every(n => Number.isInteger(n) && n >= 1 && n <= 24)) {
       error.value = '行列数须为 1 至 24 的整数。'
       return
@@ -217,7 +234,7 @@ export function useInspectionRun(runId: string, locked: boolean, handoffId = '',
   return {
     planner, markers, sample, runId, locked, taskName, pendingBounds, bounds, rows, cols, classify, busy, error, feedback, data,
     version, facilities, located, visibleFacilities, gridOf, stopOf, start, ids, due, results, savingResult,
-    resultError, reviewPoints, saveResult, pointInfo, pointLabel, available, strategy, validParams, comparisons,
+    queue, field, queueId, reviewPoints, pointInfo, pointLabel, available, strategy, validParams, comparisons,
     current, reviewLabel, visits, deferred, routes, selectOrder, selectedCells, dueCells, displayIds,
     capturedClassification, classificationFailures, restore, save, capture,
     brief, required, removalError, release: transfer.release, relock: transfer.relock,

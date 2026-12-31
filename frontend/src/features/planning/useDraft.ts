@@ -3,7 +3,8 @@ import type { Brief } from '../handoff/types'
 import type { Position } from '../../components/dashboard/inspectionPlan'
 import type { Settings, TemporaryPoint } from './types'
 
-export function useDraft(ids: Ref<number[]>, brief: Ref<Brief | undefined>, locked: boolean) {
+export function useDraft(ids: Ref<number[]>, brief: Ref<Brief | undefined>, locked: boolean,
+                         followups: () => number[] = () => []) {
   let serial = 0
   const temporary = ref<TemporaryPoint[]>([])
   const manual = ref<number[]>([])
@@ -21,7 +22,7 @@ export function useDraft(ids: Ref<number[]>, brief: Ref<Brief | undefined>, lock
       const id = linked.value.get(item.key)
       if (id && item.kind === 'must') list.push(id)
     }
-    return list
+    return [...new Set([...list, ...followups()])]
   })
   const required = computed(() => ids.value.filter(i => inherited.value.includes(i) || manual.value.includes(i)))
   const settings = computed<Settings>(() => ({

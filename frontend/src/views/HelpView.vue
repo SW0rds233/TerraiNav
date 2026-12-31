@@ -36,43 +36,7 @@
         <!-- 快速入门 -->
         <div class="help-section">
           <h2>快速入门</h2>
-          <div class="section-content">
-            <p>
-              欢迎使用 TerraiNav 地形适应无人机巡逻系统。以下是一个简明的入门指南，帮助您快速上手：
-            </p>
-
-            <div class="guide-steps">
-              <div class="guide-step">
-                <h3>第一步：注册与登录</h3>
-                <p>如果您是新用户，请先注册账户。已有账户的用户可以直接登录。</p>
-              </div>
-
-              <div class="guide-step">
-                <h3>第二步：配置 API 密钥</h3>
-                <p>进入"地图分析"页面，在左侧面板的"API配置"区域选择服务商（阿里云百炼/DeepSeek/Moonshot），输入对应API密钥并点击"测试连接"。</p>
-              </div>
-
-              <div class="guide-step">
-                <h3>第三步：选择地图区域</h3>
-                <p>在交互地图上拖拽、缩放选择目标分析区域，系统自动计算比例尺和区域面积。</p>
-              </div>
-
-              <div class="guide-step">
-                <h3>第四步：设置参数</h3>
-                <p>配置无人机巡逻参数，包括任务名、起点区块和网格分区数量。</p>
-              </div>
-
-              <div class="guide-step">
-                <h3>第五步：开始分析</h3>
-                <p>点击"开始智能分析"按钮，系统将自动分析地形并生成巡逻路径。</p>
-              </div>
-
-              <div class="guide-step">
-                <h3>第六步：查看结果</h3>
-                <p>在右侧面板查看分析结果，包括热力图、巡逻路径和统计信息。</p>
-              </div>
-            </div>
-          </div>
+          <PatrolHelp />
         </div>
 
         <!-- 常见问题 -->
@@ -223,6 +187,7 @@
 </template>
 
 <script setup lang="ts">
+import PatrolHelp from '@/features/field/PatrolHelp.vue'
 import { ref, computed } from 'vue'
 
 // 搜索查询

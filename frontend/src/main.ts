@@ -72,44 +72,6 @@ try {
   console.error('用户状态初始化失败:', error)
 }
 
-// 全局路由守卫
-router.beforeEach((to, from, next) => {
-  console.log('路由跳转:', {
-    from: from.path,
-    to: to.path,
-    requiresAuth: to.meta?.requiresAuth
-  })
-
-  // 重新获取用户存储实例
-  if (!userStore) {
-    userStore = useUserStore()
-  }
-
-  // 检查需要认证的路由
-  const requiresAuth = to.path.startsWith('/dashboard') || to.meta?.requiresAuth
-
-  if (requiresAuth && !userStore.isAuthenticated) {
-    console.log('需要认证，但未登录，重定向到登录页')
-    next('/login')
-    return
-  }
-
-  // 如果已登录但访问登录页，重定向到仪表板
-  if (to.path === '/login' && userStore.isAuthenticated) {
-    console.log('已登录，重定向到仪表板')
-    next('/dashboard/map-analysis')
-    return
-  }
-
-  // 检查API密钥（针对需要API密钥的页面）
-  if (to.meta?.requiresApiKey && !userStore.hasApiKey) {
-    // 可以在这里显示提示或跳转到设置页面
-    console.warn('此页面需要API密钥，但当前未配置')
-  }
-
-  next()
-})
-
 // 安装路由
 app.use(router)
 

@@ -1,5 +1,5 @@
 <template>
-  <MapSelector ref="selector" :tile-source="tileSource" :region="region" @update:bounds="emit('bounds', $event)" />
+  <MapSelector ref="selector" :archive-only="archiveOnly" :tile-source="tileSource" :region="region" @update:bounds="emit('bounds', $event)" />
   <CandidateMap v-if="map && result && board.visible" :map="map" :result="result" />
   <LocalMap v-if="map && result" :map="map" :result="result" :grid="grid" :preview="!!before" :selecting="board.visible"
     @select="id => emit('select', cells[id-1]!)" />
@@ -25,6 +25,7 @@ import type { Bounds } from './facilities'
 import { changeLabel, comparisonClips } from '@/features/review/reviewMap'
 
 const props = defineProps<{
+  archiveOnly?: boolean
   tileSource: string
   region?: Bounds
   result: TerrainResult | null

@@ -40,6 +40,7 @@
           <button class="tn-outline" @click="emit('home')"><DeskIcon name="area" />返回全局</button>
         </div>
       </section>
+      <EvidenceChecks v-if="!reviewing" :cell="selected.id" />
       <section class="tn-section tn-stack">
         <div class="tn-line"><h3>分项依据</h3><small>{{ selected.score == null ? '未评分，不参与选点' : '候选门槛 ≥ ' + meta.threshold + ' 分' }}</small></div>
         <div class="fact" v-for="f in facts" :key="f.key">
@@ -109,6 +110,7 @@
 </template>
 
 <script setup lang="ts">
+import EvidenceChecks from '@/features/field/EvidenceChecks.vue'
 import { computed, ref, watch } from 'vue'
 import DeskIcon from './DeskIcon.vue'
 import { reviewQueue, retryActions, qualityTypes, type Retry, type AnalyzedCell, type Fact, type TerrainResult } from './terrainGrid'

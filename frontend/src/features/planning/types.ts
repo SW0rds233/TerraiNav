@@ -1,3 +1,4 @@
+import type { FieldRef } from '../field/types'
 import type { Facility, Snapshot } from '../../components/dashboard/facilities'
 import type { PointInfo } from '../inspection/inspectionRequests'
 import type { Brief } from '../handoff/types'
@@ -67,6 +68,7 @@ export interface PlanInput {
   temporary: TemporaryPoint[]
   planning: Settings
   snapshot: Snapshot
+  fieldRefs?: FieldRef[]
   handoff?: Pick<Brief, 'id' | 'released'>
 }
 export interface DraftRun extends PlanInput {

@@ -17,10 +17,11 @@ interface Workspace {
   data: Ref<Snapshot | null>
   start: Ref<Cell | null>
   due: Ref<number[]>
+  fieldRefs?: Ref<PlanInput['fieldRefs']>
   stopOf: (i: number) => Stop
 }
 export function usePlanner(ws: Workspace, load: (p: Preview, signal: AbortSignal) => Promise<Plan>) {
-  const draft = useDraft(ws.ids, ws.brief, ws.locked)
+  const draft = useDraft(ws.ids, ws.brief, ws.locked, () => ws.fieldRefs?.value?.map(i => i.point) ?? [])
   const speed = ref(4), budget = ref(20)
   const archived = shallowRef<Plan | null>(null)
   const pinned = shallowRef<{ stats: RouteStats; budget: number; mode: string; required: number[] } | null>(null)
@@ -30,6 +31,7 @@ export function usePlanner(ws: Workspace, load: (p: Preview, signal: AbortSignal
     return {
       version: 3, snapshot, start: start.id, points: [...ws.ids.value], due: [...ws.due.value],
       speed: speed.value, budget: budget.value, planning: draft.settings,
+      fieldRefs: ws.fieldRefs?.value,
       temporary: draft.temporary.map(p => ({ ...p })),
       handoff: brief ? { id: brief.id, released: brief.released } : undefined,
     }

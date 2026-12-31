@@ -7,6 +7,7 @@ from terrainav.detail.geometry import contains_point
 from terrainav.handoff.catalog import containing, load_source
 from terrainav.handoff.records import attach
 from terrainav.review.repository import fingerprint
+from terrainav.field.followups import resolve_followups
 from .solver import solve
 
 
@@ -139,7 +140,7 @@ def _obligations(db, owner, record, cfg):
     return sorted(outstanding-set(postponed))
 
 
-def calculate(db, owner, record, *, freeze=False):
+def calculate(db, owner, record, *, freeze=False, run_id=None):
     if type(record["version"]) is not int or record["version"] != 3 or "plan" in record:
         raise ValueError("请使用当前版本的巡查草稿，路线由服务器生成")
     cfg = _options(record)
@@ -151,6 +152,7 @@ def calculate(db, owner, record, *, freeze=False):
         attach(db, owner, record)
     points, occupied = _points(db, owner, record, cells, freeze)
     pending = _obligations(db, owner, record, cfg)
+    followups = resolve_followups(db, owner, record, freeze, run_id)
     eligible = set(record["due"]) | set(cfg["required"]) if cfg["mode"] == "due" else set(points)
     stops = {i: [points[i]["lat"], points[i]["lng"]] for i in record["points"] if i in eligible}
     answer = solve(cells[start-1]["center"], stops, record["speed"], record["budget"], cfg)
@@ -159,6 +161,8 @@ def calculate(db, owner, record, *, freeze=False):
     answer["pending"] = pending
     source = record.get("handoff", {})
     inputs = {k: record[k] for k in ("start", "points", "due", "speed", "budget", "temporary", "planning")}
+    if followups:
+        inputs["followups"] = followups
     grid = record["snapshot"]
     answer["key"] = fingerprint([owner, inputs, source.get("id"), source.get("released"), grid["bounds"],
                                  grid["rows"], grid["cols"], cells[start-1]["center"],
